@@ -23,8 +23,19 @@ To get the paste HTML without touching the clipboard, use `buildFigmaPasteHtml(e
 | `name`     | element name      | Name of the top-level frame           |
 | `label`    | `name`            | Label shown in the paste metadata     |
 | `fileKey`  | `"html-to-figma"` | File key written into the paste data  |
+| `fonts`    | none              | Font files to draw text with, keyed by family name |
 
-Text is laid out with the browser's computed styles. Glyph outlines fall back to a bundled copy of Inter (SIL Open Font License, see `Inter-OFL.txt`), which loads lazily the first time text needs it.
+Figma draws pasted text from the glyph outlines in the paste data, so kiwi needs the font files to reproduce a font exactly. Pass them through `fonts`, keyed by family name, as an `ArrayBuffer` or `Uint8Array` or a list of them for several weights and styles:
+
+```ts
+await copyAsFigma(card, {
+  fonts: { Gelasio: [regular, bold] },
+});
+```
+
+Common system fonts are named after metric-compatible fonts Figma has: Georgia becomes Gelasio, Arial and Helvetica become Arimo, Times New Roman becomes Tinos, Courier New becomes Cousine, Calibri becomes Carlito and Cambria becomes Caladea. Without font files, text falls back to a bundled copy of Inter (SIL Open Font License, see `Inter-OFL.txt`) stretched to the browser's letter spacing. It loads lazily the first time text needs it.
+
+Flex containers become auto layout, including reversed directions, baseline alignment and per-child `align-self`. SVG markers, dashes and curves are kept.
 
 ## Paper
 
@@ -34,7 +45,18 @@ import { copyAsPaper } from "@usenotra/kiwi/paper";
 await copyAsPaper(document.querySelector("#card"));
 ```
 
+Paper gets its own layer format, so tables, transforms, bullets and wrapped text match the browser. Pass `{ mode: "html" }` to use Paper's HTML import instead. Text uses the font the browser actually draws, so a page that asks for a font it hasn't loaded still wraps the same way in Paper.
+
 A wrapper with a single child is unwrapped by default. Pass `{ unwrapSingleChild: false }` to keep it. An element that only contains an SVG is copied as `image/svg+xml` where the browser supports it.
+
+## Components
+
+Mark an element with `data-kiwi-component="Name"` to copy it as a component. In Figma, the first copy becomes the main component and the rest become instances. In Paper, copies that differ only in text or color become instances with text and color props.
+
+```html
+<button data-kiwi-component="Button">Save</button>
+<button data-kiwi-component="Button">Publish</button>
+```
 
 ## Lower-level entry points
 

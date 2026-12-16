@@ -42,16 +42,21 @@ function filterElementEffects(filterEl: Element): FigmaEffect[] {
       dropShadowEffect({
         dx: numberAttr(only, "dx", DEFAULT_DROP_SHADOW_DX),
         dy: numberAttr(only, "dy", DEFAULT_DROP_SHADOW_DY),
-        blur: numberAttr(only, "stdDeviation", DEFAULT_DROP_SHADOW_BLUR),
+        blur: 2 * numberAttr(only, "stdDeviation", DEFAULT_DROP_SHADOW_BLUR),
         color: [r, g, b, alpha],
       }),
     ];
   }
   const blur = numberAttr(only, "stdDeviation", 0);
-  return tag === "fegaussianblur" && blur > 0 ? [layerBlurEffect(blur)] : [];
+  return tag === "fegaussianblur" && blur > 0
+    ? [layerBlurEffect(2 * blur)]
+    : [];
 }
 
-function cssFilterEffects(value: string, currentColor: RGBA): FigmaEffect[] {
+export function cssFilterEffects(
+  value: string,
+  currentColor: RGBA
+): FigmaEffect[] {
   const effects: FigmaEffect[] = [];
   let blur: number | null = null;
   for (const { name, args } of splitCssFunctions(value)) {
@@ -75,7 +80,7 @@ function cssFilterEffects(value: string, currentColor: RGBA): FigmaEffect[] {
     }
   }
   if (blur !== null && blur > 0) {
-    effects.push(layerBlurEffect(blur));
+    effects.push(layerBlurEffect(2 * blur));
   }
   return effects;
 }

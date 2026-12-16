@@ -1,5 +1,3 @@
-import type { Font } from "opentype.js";
-
 import {
   SceneBuilder,
   solidFill,
@@ -15,22 +13,69 @@ import {
   WHITESPACE_GLOBAL_RE,
   WHITESPACE_RE,
 } from "../constants/dom-to-scene.js";
+import { FLEX_DISPLAYS } from "../constants/auto-layout.js";
+import {
+  COMPONENT_ATTRIBUTE,
+  STACK_CHILD_KEYS,
+} from "../constants/components.js";
+import { OBJECT_FIT_SCALE_MODE } from "../constants/css-paint.js";
 import { CLIP_MASK_SHAPE, IDENTITY_AFFINE } from "../constants/svg-clip.js";
-import { loadTextFont } from "../fonts/loader.js";
+import { loadTextFont, parseFontSources } from "../fonts/loader.js";
+import type { GradientSpec, ImageLayer, PaintBox } from "../types/css-paint.js";
 import type {
   BorderSide,
   BoxBorders,
   BuildSceneFromElementOptions,
+  CapturedTransform,
   ElementInfo,
+  EmitContext,
   LayoutNode,
   SvgClip,
   SvgEffectGroup,
   SvgInfo,
   SvgShape,
 } from "../types/dom-to-scene.js";
-import type { Guid, Transform } from "../types/scene.js";
-import type { PathSubpath } from "../types/svg-path.js";
+import type { RichTextInfo } from "../types/rich-text.js";
+import type {
+  FrameAutoLayout,
+  Guid,
+  Paint,
+  SceneNode,
+  StackChildOptions,
+  Transform,
+} from "../types/scene.js";
+import type { Affine } from "../types/svg-clip.js";
+import type { PathPoint, PathSubpath } from "../types/svg-path.js";
+import type { VectorSegment } from "../types/vector-network.js";
+import { mapSubpath } from "../utils/svg-path.js";
+import {
+  flexItemInfo,
+  inferAutoLayout,
+  inferPaddedBox,
+} from "../utils/auto-layout.js";
+import { diffInstance } from "../utils/components.js";
 import { parseColor } from "../utils/css-color.js";
+import { parseBlendMode } from "../utils/css-value.js";
+import {
+  backgroundBlurEffect,
+  cssBackgroundLayers,
+  gradientPaint,
+  layerPaint,
+  parseBoxShadow,
+} from "../utils/css-paint.js";
+import { loadImageAssets } from "../utils/image-asset.js";
+import {
+  svgGradientSpec,
+  svgPaintFallback,
+  svgPaintRef,
+} from "../utils/svg-gradient.js";
+import {
+  buildInlineRun,
+  buildSvgText,
+  emitRichText,
+  isInlineTextNode,
+  listMarker,
+} from "./rich-text.js";
 import { isRectClip, subpathBounds } from "../utils/polygon.js";
 import {
   collectSvgClipSources,
@@ -39,11 +84,16 @@ import {
   svgClipRefs,
   svgShapeRuns,
 } from "../utils/svg-clip.js";
-import { svgElementStyling, svgShapeStyling } from "../utils/svg-effects.js";
+import {
+  cssFilterEffects,
+  svgElementStyling,
+  svgShapeStyling,
+} from "../utils/svg-effects.js";
 import {
   svgPrimitiveAttrs,
   svgPrimitiveToSubpaths,
 } from "../utils/svg-primitive.js";
+import { inlineSvgMarkers } from "../utils/svg-marker.js";
 import { inlineSvgUses } from "../utils/svg-use.js";
 import { TextLayoutCache } from "../utils/text-layout.js";
 
@@ -52,20 +102,60 @@ export type { BuildSceneFromElementOptions } from "../types/dom-to-scene.js";
 const SVG_DASH_SEPARATOR_RE = /[\s,]+/;
 const SVG_DASH_LENGTH_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:px)?$/i;
 
-function svgPaintValue(
-  value: string | null,
-  inherited: string | null,
-  currentColor: string
-): string | null {
-  const paint = (value ?? inherited ?? "").trim();
-  if (!paint || paint === "none" || paint.startsWith("url(")) {
-    return null;
+function resolveSvgPaint(
+  value: string,
+  shape: SVGGraphicsElement,
+  ctm: Affine
+): { color: string | null; gradient?: GradientSpec } {
+  const paint = value.trim();
+  if (!paint || paint === "none") {
+    return { color: null };
   }
-  if (paint === "currentColor") {
-    return currentColor;
+  const ref = svgPaintRef(paint, shape);
+  if (ref) {
+    const gradient = svgGradientSpec(ref, shape, ctm);
+    if (gradient) {
+      return { color: null, gradient };
+    }
+    return { color: svgPaintFallback(paint) };
   }
-  return paint;
+  if (paint.startsWith("url(")) {
+    return { color: svgPaintFallback(paint) };
+  }
+  return { color: paint };
 }
+
+function opacityValue(value: string): number | undefined {
+  const parsed = Number.parseFloat(value);
+  return Number.isFinite(parsed) && parsed < 1 ? Math.max(0, parsed) : undefined;
+}
+
+function svgTitle(el: Element): string | null {
+  for (const child of Array.from(el.children)) {
+    if (child.tagName.toLowerCase() === "title") {
+      return cleanLayerName(child.textContent);
+    }
+  }
+  return null;
+}
+
+function svgShapeName(el: Element): string | undefined {
+  const own = svgTitle(el) ?? cleanLayerName(el.getAttribute("id"));
+  if (own) {
+    return own;
+  }
+  const parent = el.parentElement;
+  const siblings = parent
+    ? Array.from(parent.children).filter(
+        (child) => !["title", "desc"].includes(child.tagName.toLowerCase())
+      )
+    : [];
+  if (parent && parent.tagName.toLowerCase() === "g" && siblings.length === 1) {
+    return svgTitle(parent) ?? cleanLayerName(parent.getAttribute("id")) ?? undefined;
+  }
+  return undefined;
+}
+
 
 function svgStrokeCap(value: string): string {
   switch (value.trim()) {
@@ -115,13 +205,13 @@ export function parseSvgDasharray(value: string | null): number[] | undefined {
 }
 
 function svgStrokeWeight(shape: SvgShape): number | undefined {
-  if (!shape.stroke) {
+  if (!(shape.stroke || shape.strokeGradient)) {
     return undefined;
   }
   return shape.strokeWidth > 0 ? shape.strokeWidth : 1;
 }
 
-function cleanLayerName(input: string | null | undefined): string | null {
+export function cleanLayerName(input: string | null | undefined): string | null {
   const cleaned = input?.replace(WHITESPACE_GLOBAL_RE, " ").trim();
   if (!cleaned) {
     return null;
@@ -158,7 +248,7 @@ function leadingCommentName(el: Element): string | null {
   return null;
 }
 
-function explicitElementName(el: Element): string | null {
+export function explicitElementName(el: Element): string | null {
   return (
     cleanLayerName(el.getAttribute("data-figma-name")) ??
     cleanLayerName(el.getAttribute("data-layer-name")) ??
@@ -305,45 +395,6 @@ function elementLayerName(
   );
 }
 
-const CSS_GENERIC_FONTS = new Set([
-  "sans-serif",
-  "serif",
-  "monospace",
-  "cursive",
-  "fantasy",
-  "system-ui",
-  "ui-sans-serif",
-  "ui-serif",
-  "ui-monospace",
-  "ui-rounded",
-  "math",
-  "emoji",
-  "fangsong",
-  "-apple-system",
-  "blinkmacsystemfont",
-]);
-
-function pickAvailableFont(fontFamily: string, fontSize: number): string {
-  const families = fontFamily
-    .split(",")
-    .map((s) => s.trim().replace(/^["']|["']$/g, ""))
-    .filter(Boolean);
-
-  for (const family of families) {
-    if (CSS_GENERIC_FONTS.has(family.toLowerCase())) {
-      continue;
-    }
-    try {
-      if (document.fonts.check(`${fontSize}px "${family}"`)) {
-        return family;
-      }
-    } catch {
-      // ignore
-    }
-  }
-  return "Inter";
-}
-
 function parsePx(s: string): number {
   if (!s || s === "normal") {
     return 0;
@@ -357,86 +408,12 @@ function parsePx(s: string): number {
   return Number.isFinite(v) ? v : 0;
 }
 
-function parseLineHeight(s: string, fontSize: number): number {
-  if (!s || s === "normal") {
-    return 0;
-  }
-  const trimmed = s.trim();
-  if (trimmed.endsWith("px")) {
-    const v = Number.parseFloat(trimmed.slice(0, -2));
-    return Number.isFinite(v) ? v : 0;
-  }
-  const v = Number.parseFloat(trimmed);
-  if (!Number.isFinite(v)) {
-    return 0;
-  }
-  return v < 10 ? v * fontSize : v;
-}
-
-function parseOriginComponent(value: string, size: number): number {
-  const normalized = value.trim().toLowerCase();
-  if (!normalized || normalized === "center") {
-    return size / 2;
-  }
-  if (normalized === "left" || normalized === "top") {
-    return 0;
-  }
-  if (normalized === "right" || normalized === "bottom") {
-    return size;
-  }
-  if (normalized.endsWith("%")) {
-    const percent = Number.parseFloat(normalized.slice(0, -1));
-    return Number.isFinite(percent) ? (percent / 100) * size : size / 2;
-  }
-  const px = normalized.endsWith("px")
-    ? Number.parseFloat(normalized.slice(0, -2))
-    : Number.parseFloat(normalized);
-  return Number.isFinite(px) ? px : size / 2;
-}
-
-function splitTransformOrigin(value: string): [string, string] {
-  const parts = value.trim().split(WHITESPACE_RE).filter(Boolean);
-  const first = parts[0];
-  const second = parts[1];
-  if (!first) {
-    return ["center", "center"];
-  }
-  if (!second) {
-    return first === "top" || first === "bottom"
-      ? ["center", first]
-      : [first, "center"];
-  }
-  return [first, second];
-}
-
-function authoredTransformOrigin(el: Element): string {
-  if (!("style" in el)) {
-    return "";
-  }
-  const style = (el as HTMLElement | SVGElement).style;
-  return style.transformOrigin;
-}
-
-function elementTransform(
-  el: Element,
-  style: CSSStyleDeclaration,
-  rect: DOMRect
-): Transform {
-  if (!style.transform || style.transform === "none") {
+function elementTransform(el: Element, rect: DOMRect): Transform {
+  const captured = capturedTransforms.get(el);
+  if (!captured) {
     return transformAt(rect.left, rect.top);
   }
-
-  const matrix = new DOMMatrixReadOnly(style.transform);
-  if (!matrix.is2D) {
-    return transformAt(rect.left, rect.top);
-  }
-
-  const [originXValue, originYValue] = splitTransformOrigin(
-    authoredTransformOrigin(el) || "center"
-  );
-  const originX = parseOriginComponent(originXValue, rect.width);
-  const originY = parseOriginComponent(originYValue, rect.height);
-
+  const { matrix, originX, originY } = captured;
   return {
     m00: matrix.a,
     m01: matrix.c,
@@ -446,6 +423,99 @@ function elementTransform(
     m11: matrix.d,
     m12:
       rect.top + originY + matrix.f - matrix.b * originX - matrix.d * originY,
+  };
+}
+
+const capturedTransforms = new Map<Element, CapturedTransform>();
+
+export function capturedTransformFor(el: Element): CapturedTransform | undefined {
+  return capturedTransforms.get(el);
+}
+
+function parsePxPair(value: string): [number, number] {
+  const [a, b] = value.trim().split(WHITESPACE_RE);
+  return [Number.parseFloat(a ?? "0") || 0, Number.parseFloat(b ?? "0") || 0];
+}
+
+function individualTransform(style: CSSStyleDeclaration): DOMMatrix {
+  let matrix = new DOMMatrix();
+  const translate = style.getPropertyValue("translate").trim();
+  if (translate && translate !== "none") {
+    const [tx, ty] = parsePxPair(translate);
+    matrix = matrix.translate(tx, ty);
+  }
+  const rotate = style.getPropertyValue("rotate").trim();
+  if (rotate && rotate !== "none") {
+    const parts = rotate.split(WHITESPACE_RE);
+    const angle = parts.at(-1) ?? "0deg";
+    const deg = Number.parseFloat(angle);
+    if (Number.isFinite(deg) && (parts.length === 1 || parts[0] === "z")) {
+      matrix = matrix.rotate(angle.endsWith("rad") ? (deg * 180) / Math.PI : deg);
+    }
+  }
+  const scale = style.getPropertyValue("scale").trim();
+  if (scale && scale !== "none") {
+    const [sxRaw, syRaw] = scale.split(WHITESPACE_RE);
+    const sx = Number.parseFloat(sxRaw ?? "1");
+    const sy = syRaw === undefined ? sx : Number.parseFloat(syRaw);
+    matrix = matrix.scale(Number.isFinite(sx) ? sx : 1, Number.isFinite(sy) ? sy : 1);
+  }
+  if (style.transform && style.transform !== "none") {
+    matrix = matrix.multiply(new DOMMatrix(style.transform));
+  }
+  return matrix;
+}
+
+const TRANSFORM_PROPERTIES = ["transform", "translate", "rotate", "scale"];
+
+export function captureTransforms(root: Element): () => void {
+  capturedTransforms.clear();
+  const restores: Array<() => void> = [];
+  const elements = [root, ...Array.from(root.querySelectorAll("*"))];
+  for (const el of elements) {
+    if (!(el instanceof HTMLElement || el instanceof SVGSVGElement)) {
+      continue;
+    }
+    const style = getComputedStyle(el);
+    const has = TRANSFORM_PROPERTIES.some((name) => {
+      const value = style.getPropertyValue(name).trim();
+      return value !== "" && value !== "none";
+    });
+    if (!has) {
+      continue;
+    }
+    const matrix = individualTransform(style);
+    if (!matrix.is2D || matrix.isIdentity) {
+      continue;
+    }
+    const [originX, originY] = parsePxPair(style.transformOrigin);
+    capturedTransforms.set(el, { matrix, originX, originY });
+    const saved = TRANSFORM_PROPERTIES.map(
+      (name) =>
+        [
+          name,
+          el.style.getPropertyValue(name),
+          el.style.getPropertyPriority(name),
+        ] as const
+    );
+    for (const name of TRANSFORM_PROPERTIES) {
+      el.style.setProperty(name, "none", "important");
+    }
+    restores.push(() => {
+      for (const [name, value, priority] of saved) {
+        if (value) {
+          el.style.setProperty(name, value, priority);
+        } else {
+          el.style.removeProperty(name);
+        }
+      }
+    });
+  }
+  return () => {
+    for (const restore of restores.reverse()) {
+      restore();
+    }
+    capturedTransforms.clear();
   };
 }
 
@@ -497,52 +567,6 @@ function uniformBorder(borders: BoxBorders): BorderSide | null {
 }
 
 function extractLayout(node: Node): LayoutNode | null {
-  if (node.nodeType === Node.TEXT_NODE) {
-    const text = (node.nodeValue ?? "")
-      .replace(WHITESPACE_GLOBAL_RE, " ")
-      .trim();
-    if (!text) {
-      return null;
-    }
-    const parent = node.parentElement;
-    if (!parent) {
-      return null;
-    }
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    const rect = range.getBoundingClientRect();
-    const lineRects = range.getClientRects();
-    range.detach?.();
-    const parentRect = parent.getBoundingClientRect();
-    const style = getComputedStyle(parent);
-    return {
-      kind: "text",
-      name: textLayerName(
-        text,
-        Number.parseFloat(style.fontSize),
-        style.fontWeight,
-        parent.tagName.toLowerCase()
-      ),
-      text,
-      x: rect.left,
-      y: rect.top,
-      width: rect.width,
-      height: rect.height,
-      fontFamily: style.fontFamily,
-      fontSize: Number.parseFloat(style.fontSize),
-      fontWeight: style.fontWeight,
-      lineHeight: style.lineHeight,
-      letterSpacing: style.letterSpacing,
-      color: style.color,
-      textAlign: style.textAlign,
-      wrapped: lineRects.length > 1,
-      parentX: parentRect.left,
-      parentY: parentRect.top,
-      parentWidth: parentRect.width,
-      parentHeight: parentRect.height,
-    };
-  }
-
   if (node.nodeType !== Node.ELEMENT_NODE) {
     return null;
   }
@@ -563,12 +587,11 @@ function extractLayout(node: Node): LayoutNode | null {
     const rect = svg.getBoundingClientRect();
     const getStyle = createStyleCache();
     const style = getStyle(svg);
-    const svgFill = svg.getAttribute("fill");
-    const svgStroke = svg.getAttribute("stroke");
     const fallbackColor = style.color;
 
     const shapes: SvgShape[] = [];
     const restoreUses = inlineSvgUses(svg);
+    const restoreMarkers = inlineSvgMarkers(svg);
     const clipSources = collectSvgClipSources(svg, getStyle);
     const clipRoot = svg.getScreenCTM() ?? IDENTITY_AFFINE;
     const resolvedClips = new Map<string, SvgClip>();
@@ -594,39 +617,34 @@ function extractLayout(node: Node): LayoutNode | null {
         continue;
       }
       const geomStyle = getStyle(geomEl);
-      const geomFill = geomEl.getAttribute("fill");
-      const geomStroke = geomEl.getAttribute("stroke");
-      const stroke = svgPaintValue(
-        geomStroke,
-        svgStroke ?? geomStyle.stroke,
-        fallbackColor
-      );
-      const strokeDasharray =
-        parseSvgDasharray(geomEl.getAttribute("stroke-dasharray")) ??
-        parseSvgDasharray(svg.getAttribute("stroke-dasharray")) ??
-        parseSvgDasharray(geomStyle.getPropertyValue("stroke-dasharray"));
-      const fill = svgPaintValue(
-        geomFill,
-        svgFill ?? (stroke || geomStroke || svgStroke ? null : geomStyle.fill),
-        fallbackColor
-      );
-      if (!fill && !stroke) {
+      const ctmAffine = {
+        a: ctm.a,
+        b: ctm.b,
+        c: ctm.c,
+        d: ctm.d,
+        e: ctm.e,
+        f: ctm.f,
+      };
+      const fillPaint = resolveSvgPaint(geomStyle.fill, geomEl, ctmAffine);
+      const strokePaint = resolveSvgPaint(geomStyle.stroke, geomEl, ctmAffine);
+      const fill = fillPaint.color;
+      const stroke = strokePaint.color;
+      if (!(fill || fillPaint.gradient || stroke || strokePaint.gradient)) {
         continue;
       }
+      const strokeDasharray = parseSvgDasharray(
+        geomStyle.getPropertyValue("stroke-dasharray")
+      );
       const fillRule: "nonzero" | "evenodd" =
-        geomEl.getAttribute("fill-rule") === "evenodd" ||
-        geomEl.getAttribute("clip-rule") === "evenodd" ||
-        geomStyle.getPropertyValue("fill-rule").trim() === "evenodd" ||
-        geomStyle.getPropertyValue("clip-rule").trim() === "evenodd"
+        geomStyle.getPropertyValue("fill-rule").trim() === "evenodd"
           ? "evenodd"
           : "nonzero";
-      const transformed: PathSubpath[] = subpaths.map((sub) => ({
-        closed: sub.closed,
-        points: sub.points.map((p) => ({
+      const transformed: PathSubpath[] = subpaths.map((sub) =>
+        mapSubpath(sub, (p) => ({
           x: ctm.a * p.x + ctm.c * p.y + ctm.e,
           y: ctm.b * p.x + ctm.d * p.y + ctm.f,
-        })),
-      }));
+        }))
+      );
       const strokeScale = Math.hypot(ctm.a, ctm.b) || 1;
       const clipRefs = svgClipRefs(geomEl, svg, getStyle);
       const clipChain = clipRefs.flatMap(({ id, ref }) => {
@@ -650,38 +668,63 @@ function extractLayout(node: Node): LayoutNode | null {
       const filterOutside =
         group !== null &&
         clipRefs.every(({ ref }) => group.ancestor.contains(ref));
+      const nonScaling =
+        geomStyle.getPropertyValue("vector-effect").trim() ===
+        "non-scaling-stroke";
+      const widthScale = nonScaling ? 1 : strokeScale;
       shapes.push({
         subpaths: transformed,
+        name: svgShapeName(geomEl),
         fill,
+        fillGradient: fillPaint.gradient,
+        fillOpacity: opacityValue(geomStyle.getPropertyValue("fill-opacity")),
         fillRule,
         stroke,
-        strokeLineCap:
-          geomEl.getAttribute("stroke-linecap") ??
-          svg.getAttribute("stroke-linecap") ??
-          geomStyle.strokeLinecap,
-        strokeLineJoin:
-          geomEl.getAttribute("stroke-linejoin") ??
-          svg.getAttribute("stroke-linejoin") ??
-          geomStyle.strokeLinejoin,
+        strokeGradient: strokePaint.gradient,
+        strokeOpacity: opacityValue(
+          geomStyle.getPropertyValue("stroke-opacity")
+        ),
+        miterLimit:
+          Number.parseFloat(geomStyle.getPropertyValue("stroke-miterlimit")) ||
+          4,
+        strokeLineCap: geomStyle.getPropertyValue("stroke-linecap"),
+        strokeLineJoin: geomStyle.getPropertyValue("stroke-linejoin"),
         strokeDasharray:
-          strokeDasharray?.map((dash) => dash * strokeScale) ?? null,
+          strokeDasharray?.map((dash) => dash * widthScale) ?? null,
         strokeWidth:
-          parsePx(
-            geomEl.getAttribute("stroke-width") ??
-              svg.getAttribute("stroke-width") ??
-              geomStyle.strokeWidth
-          ) * strokeScale,
+          parsePx(geomStyle.getPropertyValue("stroke-width")) * widthScale,
         clipChain,
         effectGroup,
         filterOutside,
         ...styling,
       });
     }
+    const texts: RichTextInfo[] = [];
+    for (const textEl of svg.querySelectorAll("text")) {
+      if (
+        !(textEl instanceof SVGTextContentElement) ||
+        textEl.closest("defs, symbol, clipPath, mask, pattern, marker")
+      ) {
+        continue;
+      }
+      const info = buildSvgText(textEl, (text, fontSize, fontWeight) =>
+        textLayerName(text, fontSize, fontWeight, "svg")
+      );
+      if (info) {
+        texts.push(info);
+      }
+    }
+    restoreMarkers();
     restoreUses();
 
     return {
       kind: "svg",
-      name: explicitElementName(svg) ?? leadingCommentName(svg) ?? "Icon",
+      name:
+        explicitElementName(svg) ??
+        svgTitle(svg) ??
+        leadingCommentName(svg) ??
+        "Icon",
+      texts,
       x: rect.left,
       y: rect.top,
       width: rect.width,
@@ -702,12 +745,74 @@ function extractLayout(node: Node): LayoutNode | null {
     return null;
   }
   const style = getComputedStyle(el);
+  if (style.display === "none" || style.visibility === "hidden") {
+    return null;
+  }
 
   const children: LayoutNode[] = [];
-  for (const child of Array.from(el.childNodes)) {
-    const c = extractLayout(child);
+  const marker = listMarker(el, style, (text, fontSize, fontWeight) =>
+    textLayerName(text, fontSize, fontWeight, tag)
+  );
+  const isFlex = FLEX_DISPLAYS.has(style.display);
+  if (marker) {
+    if (isFlex) {
+      marker.flexItem = { absolute: true, grow: 0, alignSelf: "auto" };
+    }
+    children.push(marker);
+  }
+  const childNodes = Array.from(el.childNodes);
+  const wholeContent = childNodes.every(isInlineTextNode);
+  const nameFor = (text: string, fontSize: number, fontWeight: string) =>
+    textLayerName(text, fontSize, fontWeight, tag);
+  let pending: Node[] = [];
+  const flush = () => {
+    if (pending.length > 0) {
+      const run = buildInlineRun(pending, el, wholeContent, nameFor);
+      if (run) {
+        children.push(run);
+      }
+      pending = [];
+    }
+  };
+  for (const child of childNodes) {
+    if (isInlineTextNode(child)) {
+      pending.push(child);
+      continue;
+    }
+    flush();
+    const c = collapseTextWrapper(child, extractLayout(child));
     if (c) {
+      if (isFlex && child instanceof Element) {
+        c.flexItem = flexItemInfo(getComputedStyle(child));
+      }
       children.push(c);
+    }
+  }
+  flush();
+
+  const box = {
+    kind: "element",
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+  };
+  const inferred = isFlex
+    ? inferAutoLayout(box, style, children)
+    : inferPaddedBox(box, style, children);
+  if (inferred) {
+    for (const [index, options] of inferred.children) {
+      const child = children[index];
+      if (child) {
+        child.stackChild = options;
+        if (child.kind === "element" && child.autoLayout) {
+          fixFilledAxes(child.autoLayout, inferred.layout.mode, options);
+        }
+      }
+    }
+    if (inferred.order) {
+      const ordered = inferred.order.flatMap((i) => children[i] ?? []);
+      children.splice(0, children.length, ...ordered);
     }
   }
 
@@ -749,21 +854,93 @@ function extractLayout(node: Node): LayoutNode | null {
     y: rect.top,
     width: rect.width,
     height: rect.height,
-    transform: elementTransform(el, style, rect),
+    transform: elementTransform(el, rect),
     background: style.backgroundColor,
+    ...elementVisuals(el, tag, style, rect, borders),
     cornerRadii,
     borders,
     children,
+    autoLayout: inferred?.layout,
+    component: cleanLayerName(el.getAttribute(COMPONENT_ATTRIBUTE)) ?? undefined,
+  };
+}
+
+function elementVisuals(
+  el: Element,
+  tag: string,
+  style: CSSStyleDeclaration,
+  rect: DOMRect,
+  borders: BoxBorders
+): Pick<
+  ElementInfo,
+  "paints" | "effects" | "opacity" | "blendMode" | "clipsContent" | "dashPattern"
+> {
+  const paints = cssBackgroundLayers(style, {
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+  });
+  if (el instanceof HTMLImageElement) {
+    const url = el.currentSrc || el.src;
+    if (url) {
+      paints.push({
+        kind: "image",
+        image: {
+          url,
+          scaleMode: OBJECT_FIT_SCALE_MODE[style.objectFit] ?? "STRETCH",
+          element: el,
+        },
+      });
+    }
+  } else if (tag === "canvas" && el instanceof HTMLCanvasElement) {
+    try {
+      paints.push({
+        kind: "image",
+        image: { url: el.toDataURL("image/png"), scaleMode: "STRETCH" },
+      });
+    } catch {
+      // tainted canvases cannot be exported
+    }
+  }
+  const currentColor = parseColor(style.color) ?? [0, 0, 0, 1];
+  const effects = [
+    ...parseBoxShadow(style.boxShadow),
+    ...(style.filter && style.filter !== "none"
+      ? cssFilterEffects(style.filter, currentColor)
+      : []),
+    ...backgroundBlurEffect(
+      style.getPropertyValue("backdrop-filter") ||
+        style.getPropertyValue("-webkit-backdrop-filter")
+    ),
+  ];
+  const opacity = Number.parseFloat(style.opacity);
+  const overflow = [style.overflowX, style.overflowY];
+  const uniform = uniformBorder(borders);
+  const borderStyle = style.borderTopStyle;
+  let dashPattern: number[] | undefined;
+  if (uniform && (borderStyle === "dashed" || borderStyle === "dotted")) {
+    const w = uniform.width;
+    dashPattern = borderStyle === "dashed" ? [2 * w, 2 * w] : [w, w];
+  }
+  return {
+    paints,
+    effects,
+    opacity: Number.isFinite(opacity) && opacity < 1 ? opacity : undefined,
+    blendMode: parseBlendMode(style.mixBlendMode),
+    clipsContent: overflow.some((v) => v !== "visible"),
+    dashPattern,
   };
 }
 
 function emitSvg(
-  sb: SceneBuilder,
+  ctx: EmitContext,
   svgNode: SvgInfo,
   parent: Guid,
   parentX: number,
   parentY: number
 ): void {
+  const { sb } = ctx;
   const bg = parseColor(svgNode.background);
   const fill = bg && bg[3] > 0 ? solidFill(bg[0], bg[1], bg[2], bg[3]) : null;
   const frameGuid = sb.addFrame({
@@ -778,6 +955,7 @@ function emitSvg(
     opacity: svgNode.opacity,
     blendMode: svgNode.blendMode,
     effects: svgNode.effects,
+    stackChild: svgNode.stackChild,
   });
 
   const clips = new Map(svgNode.clips.map((clip) => [clip.id, clip]));
@@ -890,10 +1068,39 @@ function emitSvg(
         shapeParent,
         container.x,
         container.y,
-        `${svgNode.name} Shape${suffix}`
+        shape.name ?? `${svgNode.name} Shape${suffix}`
       );
     }
   }
+  for (const text of svgNode.texts) {
+    emitRichText(
+      sb,
+      ctx.textLayout,
+      ctx.font,
+      text,
+      frameGuid,
+      svgNode.x,
+      svgNode.y,
+      ctx.faces
+    );
+  }
+}
+
+function shapePaint(
+  color: string | null,
+  gradient: GradientSpec | undefined,
+  opacity: number | undefined,
+  box: PaintBox
+): Paint | null {
+  const alpha = opacity ?? 1;
+  if (gradient) {
+    return gradientPaint(gradient, box, alpha);
+  }
+  const rgba = color ? parseColor(color) : null;
+  if (!rgba || rgba[3] * alpha <= 0) {
+    return null;
+  }
+  return solidFill(rgba[0], rgba[1], rgba[2], rgba[3] * alpha);
 }
 
 function emitSvgSubpaths(
@@ -915,45 +1122,48 @@ function emitSvgSubpaths(
   const height = Math.max(1, maxY - minY);
 
   const vertices: Array<{ x: number; y: number }> = [];
-  const segments: Array<{ vStart: number; vEnd: number }> = [];
+  const segments: VectorSegment[] = [];
   const loops: Array<{ segmentIndices: number[] }> = [];
-  const hasFill = Boolean(shape.fill);
+  const hasFill = Boolean(shape.fill || shape.fillGradient);
 
   for (const sub of subpaths) {
-    const startIdx = vertices.length;
-    const pts = sub.points;
-    let count = pts.length;
+    const anchors = sub.points.filter((p) => !p.interp);
+    let closing: PathPoint | null = null;
     let closesPath = sub.closed || hasFill;
-    if (count >= 2) {
-      const first = pts[0];
-      const last = pts[count - 1];
-      if (
-        first &&
-        last &&
-        Math.hypot(first.x - last.x, first.y - last.y) < 0.0001
-      ) {
-        count -= 1;
-        closesPath = true;
-      }
+    const first = anchors[0];
+    const last = anchors.at(-1);
+    if (anchors.length >= 2 && first && last && Math.hypot(first.x - last.x, first.y - last.y) < 0.0001) {
+      closing = last;
+      anchors.pop();
+      closesPath = true;
     }
-    for (let i = 0; i < count; i += 1) {
-      const p = pts[i];
-      if (!p) {
-        continue;
-      }
+    const startIdx = vertices.length;
+    for (const p of anchors) {
       vertices.push({ x: p.x - minX, y: p.y - minY });
     }
-    const numVerts = vertices.length - startIdx;
+    const numVerts = anchors.length;
     if (numVerts < 2) {
+      vertices.length = startIdx;
       continue;
     }
     const segStart = segments.length;
-    const lastIdx = numVerts - 1;
-    for (let i = 0; i < lastIdx; i += 1) {
-      segments.push({ vStart: startIdx + i, vEnd: startIdx + i + 1 });
+    const curve = (from: PathPoint, to: PathPoint, vStart: number, vEnd: number): VectorSegment =>
+      to.c1 && to.c2
+        ? {
+            vStart,
+            vEnd,
+            tStartX: to.c1.x - from.x,
+            tStartY: to.c1.y - from.y,
+            tEndX: to.c2.x - to.x,
+            tEndY: to.c2.y - to.y,
+          }
+        : { vStart, vEnd };
+    for (let i = 0; i < numVerts - 1; i += 1) {
+      segments.push(curve(anchors[i] as PathPoint, anchors[i + 1] as PathPoint, startIdx + i, startIdx + i + 1));
     }
-    if (closesPath && numVerts >= 3) {
-      segments.push({ vStart: startIdx + lastIdx, vEnd: startIdx });
+    if (closesPath && (numVerts >= 3 || closing?.c1)) {
+      const end = closing ? { ...(first as PathPoint), c1: closing.c1, c2: closing.c2 } : (first as PathPoint);
+      segments.push(curve(anchors[numVerts - 1] as PathPoint, end, startIdx + numVerts - 1, startIdx));
       const loopSegs: number[] = [];
       for (let i = segStart; i < segments.length; i += 1) {
         loopSegs.push(i);
@@ -966,21 +1176,17 @@ function emitSvgSubpaths(
     return;
   }
 
-  const shapeColor = shape.fill ? parseColor(shape.fill) : null;
+  const box = { x: minX, y: minY, width, height };
   const fill =
-    shapeColor && shapeColor[3] > 0 && loops.length > 0
-      ? solidFill(shapeColor[0], shapeColor[1], shapeColor[2], shapeColor[3])
+    loops.length > 0
+      ? shapePaint(shape.fill, shape.fillGradient, shape.fillOpacity, box)
       : null;
-  const strokeColor = shape.stroke ? parseColor(shape.stroke) : null;
-  const stroke =
-    strokeColor && strokeColor[3] > 0
-      ? solidFill(
-          strokeColor[0],
-          strokeColor[1],
-          strokeColor[2],
-          strokeColor[3]
-        )
-      : null;
+  const stroke = shapePaint(
+    shape.stroke,
+    shape.strokeGradient,
+    shape.strokeOpacity,
+    box
+  );
 
   if (!fill && !stroke) {
     return;
@@ -999,6 +1205,7 @@ function emitSvgSubpaths(
     dashPattern: shape.strokeDasharray ?? undefined,
     strokeJoin: svgStrokeJoin(shape.strokeLineJoin),
     strokeWeight: svgStrokeWeight(shape),
+    miterLimit: shape.miterLimit,
     opacity: shape.opacity,
     blendMode: shape.blendMode,
     effects: shape.effects,
@@ -1024,7 +1231,8 @@ function emitPartialBorders(
   borders: BoxBorders,
   parent: Guid,
   width: number,
-  height: number
+  height: number,
+  absolute: boolean
 ): void {
   const sides: Array<{
     border: BorderSide;
@@ -1084,23 +1292,127 @@ function emitPartialBorders(
       width: side.width,
       height: side.height,
       fill: solidFill(color[0], color[1], color[2], color[3]),
+      stackChild: absolute ? { positioning: "ABSOLUTE" } : undefined,
     });
   }
 }
 
+function extractNestedSymbol(ctx: EmitContext, root: SceneNode, start: number, name: string): void {
+  const { sb } = ctx;
+  const instance: SceneNode = {
+    ...root,
+    guid: sb.allocGuid(),
+    type: "INSTANCE",
+    name,
+    symbolData: { symbolID: root.guid, symbolOverrides: [], uniformScaleFactor: 1 },
+  };
+  root.type = "SYMBOL";
+  root.name = name;
+  root.parentIndex = { guid: sb.canvasGuid, position: sb.nextChildPosition(sb.canvasGuid) };
+  root.transform = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 };
+  for (const key of STACK_CHILD_KEYS) {
+    delete root[key];
+  }
+  sb.nodes.splice(start, 0, instance);
+  ctx.extractedSymbols.push(root);
+}
+
 function emitElement(
-  sb: SceneBuilder,
-  textLayout: TextLayoutCache | null,
-  textFont: Font | null,
+  ctx: EmitContext,
   node: ElementInfo,
   parent: Guid,
   parentX: number,
   parentY: number
 ): void {
-  const relX = node.x - parentX;
-  const relY = node.y - parentY;
-  const bg = parseColor(node.background);
-  const fill = bg && bg[3] > 0 ? solidFill(bg[0], bg[1], bg[2], bg[3]) : null;
+  if (!node.component) {
+    emitElementBody(ctx, node, parent, parentX, parentY);
+    return;
+  }
+  const { sb } = ctx;
+  const start = sb.nodes.length;
+  ctx.componentDepth += 1;
+  emitElementBody(ctx, node, parent, parentX, parentY);
+  ctx.componentDepth -= 1;
+  const root = sb.nodes[start];
+  if (!root) {
+    return;
+  }
+  const existing = ctx.components.get(node.component);
+  if (!existing) {
+    if (ctx.componentDepth > 0) {
+      extractNestedSymbol(ctx, root, start, node.component);
+      ctx.components.set(node.component, {
+        name: node.component,
+        guid: root.guid,
+        nodes: sb.nodes.slice(start + 1),
+      });
+      return;
+    }
+    root.type = "SYMBOL";
+    root.name = node.component;
+    ctx.components.set(node.component, {
+      name: node.component,
+      guid: root.guid,
+      nodes: sb.nodes.slice(start),
+    });
+    return;
+  }
+  const subtree = sb.nodes.slice(start);
+  const diff = diffInstance(existing.nodes, subtree);
+  if (!diff) {
+    return;
+  }
+  if (
+    (root.stackChildPrimaryGrow || root.stackChildAlignSelf === "STRETCH") &&
+    !diff.overrides.some((o) => o.guidPath.guids.length === 1 && o.guidPath.guids[0] === existing.guid && "size" in o)
+  ) {
+    diff.overrides.push({ guidPath: { guids: [existing.guid] }, size: root.size });
+  }
+  sb.nodes.splice(start + 1);
+  root.type = "INSTANCE";
+  root.name = node.component;
+  root.symbolData = {
+    symbolID: existing.guid,
+    symbolOverrides: diff.overrides,
+    uniformScaleFactor: 1,
+  };
+  if (diff.derived.length > 0) {
+    root.derivedSymbolData = diff.derived;
+  }
+}
+
+function placeExtractedSymbols(ctx: EmitContext, rootWidth: number): void {
+  let y = 0;
+  for (const symbol of ctx.extractedSymbols) {
+    symbol.transform = { m00: 1, m01: 0, m02: rootWidth + 40, m10: 0, m11: 1, m12: y };
+    const size = symbol.size;
+    y += (size && typeof size === "object" && "y" in size ? Number(size.y) : 0) + 24;
+  }
+}
+
+function emitElementBody(
+  ctx: EmitContext,
+  node: ElementInfo,
+  parent: Guid,
+  parentX: number,
+  parentY: number
+): void {
+  const { sb } = ctx;
+  const box = { x: node.x, y: node.y, width: node.width, height: node.height };
+  const fills: Paint[] = [];
+  for (const layer of node.paints) {
+    const paint = layerPaint(layer, box, ctx.images);
+    if (!paint) {
+      continue;
+    }
+    if (layer.kind === "image") {
+      const asset = ctx.images.get(layer.image.url);
+      if (asset) {
+        sb.addImage(asset.hashHex, asset.dataUrl);
+      }
+    }
+    fills.push(paint);
+  }
   const uniformStroke = uniformBorder(node.borders);
   const borderRgba = uniformStroke ? parseColor(uniformStroke.color) : null;
   const stroke =
@@ -1111,132 +1423,196 @@ function emitElement(
   const frameGuid = sb.addFrame({
     parent,
     name: node.name,
-    x: relX,
-    y: relY,
     transform: relativeTransform(node.transform, parentX, parentY),
     width: node.width,
     height: node.height,
-    fill,
+    fills,
     cornerRadii: node.cornerRadii,
     stroke,
     strokeWeight: uniformStroke?.width,
+    dashPattern: node.dashPattern,
+    clipsContent: node.clipsContent,
+    opacity: node.opacity,
+    blendMode: node.blendMode,
+    effects: node.effects,
+    autoLayout: node.autoLayout,
+    stackChild: node.stackChild,
   });
 
   for (const child of node.children) {
     if (child.kind === "text") {
-      const color = parseColor(child.color) ?? [0, 0, 0, 1];
-      const fontFamily = pickAvailableFont(child.fontFamily, child.fontSize);
-      const weightStyle =
-        WEIGHT_TO_STYLE[String(child.fontWeight)] ?? "Regular";
-      const fontWeight = Number.parseInt(child.fontWeight, 10);
-      const lineHeight = parseLineHeight(child.lineHeight, child.fontSize);
-      const letterSpacing = parsePx(child.letterSpacing);
-      const align = TEXT_ALIGN_MAP[child.textAlign] ?? "LEFT";
-
-      const effectiveLineHeight =
-        lineHeight > 0 ? lineHeight : child.fontSize * 1.2;
-      const singleLineBoxHeight = Math.max(
-        child.height,
-        effectiveLineHeight,
-        child.fontSize
+      emitRichText(
+        sb,
+        ctx.textLayout,
+        ctx.font,
+        child,
+        frameGuid,
+        node.x,
+        node.y,
+        ctx.faces
       );
-      let textX = child.wrapped ? child.parentX - node.x : child.x - node.x;
-      const rawTextY = child.wrapped
-        ? child.parentY - node.y
-        : child.y - node.y;
-      const parentYLocal = child.parentY - node.y;
-      const centeredTextY =
-        parentYLocal +
-        Math.max(0, child.parentHeight - singleLineBoxHeight) / 2;
-      const textY = child.wrapped
-        ? parentYLocal
-        : Math.min(Math.max(rawTextY, parentYLocal), centeredTextY);
-      let textWidth = child.wrapped ? child.parentWidth : child.width;
-      const textHeight = child.wrapped ? child.height : singleLineBoxHeight;
-      const autoResize = child.wrapped ? "HEIGHT" : "NONE";
-      const layoutDerivedText = (maxWidth: number) =>
-        textLayout && textFont
-          ? textLayout.layout({
-              text: child.text,
-              fontFamily,
-              fontStyle: weightStyle,
-              fontWeight: Number.isFinite(fontWeight) ? fontWeight : 400,
-              fontSize: child.fontSize,
-              lineHeight,
-              letterSpacing,
-              maxWidth,
-              wrap: child.wrapped,
-              alignHorizontal: align,
-              font: textFont,
-            })
-          : null;
-      let derivedTextData = layoutDerivedText(textWidth);
-      const derivedWidth = derivedTextData?.layoutSize.x ?? 0;
-      const shouldAnchorTextBox =
-        !child.wrapped &&
-        derivedWidth > textWidth &&
-        (align === "CENTER" || align === "RIGHT");
-
-      if (shouldAnchorTextBox) {
-        const delta = derivedWidth - textWidth;
-        textX -= align === "CENTER" ? delta / 2 : delta;
-        textWidth = derivedWidth;
-        derivedTextData = layoutDerivedText(textWidth);
-      }
-
-      sb.addText({
-        parent: frameGuid,
-        name: child.name,
-        text: child.text,
-        x: textX,
-        y: textY,
-        width: textWidth,
-        height: textHeight,
-        fontFamily,
-        fontStyle: weightStyle,
-        fontSize: child.fontSize,
-        lineHeight,
-        letterSpacing,
-        color,
-        alignHorizontal: align,
-        autoResize,
-        derivedTextData: derivedTextData ?? undefined,
-      });
     } else if (child.kind === "svg") {
-      emitSvg(sb, child, frameGuid, node.x, node.y);
+      emitSvg(ctx, child, frameGuid, node.x, node.y);
     } else {
-      emitElement(sb, textLayout, textFont, child, frameGuid, node.x, node.y);
+      emitElement(ctx, child, frameGuid, node.x, node.y);
     }
   }
 
   if (!uniformStroke) {
-    emitPartialBorders(sb, node.borders, frameGuid, node.width, node.height);
+    emitPartialBorders(
+      sb,
+      node.borders,
+      frameGuid,
+      node.width,
+      node.height,
+      node.autoLayout !== undefined
+    );
   }
+}
+
+function fixFilledAxes(
+  layout: FrameAutoLayout,
+  parentMode: FrameAutoLayout["mode"],
+  options: StackChildOptions
+): void {
+  const fixAxis = (axisMode: FrameAutoLayout["mode"]) => {
+    if (layout.mode === axisMode) {
+      layout.primarySizing = "FIXED";
+    } else {
+      layout.counterSizing = "FIXED";
+    }
+  };
+  if (options.grow) {
+    fixAxis(parentMode);
+  }
+  if (options.alignSelf === "STRETCH") {
+    fixAxis(parentMode === "HORIZONTAL" ? "VERTICAL" : "HORIZONTAL");
+  }
+}
+
+function collapseTextWrapper(
+  source: Node,
+  node: LayoutNode | null
+): LayoutNode | null {
+  if (
+    !node ||
+    node.kind !== "element" ||
+    !(source instanceof Element) ||
+    node.component ||
+    node.clipsContent ||
+    explicitElementName(source) ||
+    node.children.length !== 1 ||
+    !isPlainWrapper(node)
+  ) {
+    return node;
+  }
+  const only = node.children[0];
+  if (
+    !only ||
+    only.kind !== "text" ||
+    Math.abs(only.x - node.x) > 0.5 ||
+    Math.abs(only.y - node.y) > 0.5 ||
+    Math.abs(only.width - node.width) > 0.5 ||
+    Math.abs(only.height - node.height) > 0.5
+  ) {
+    return node;
+  }
+  return only;
+}
+
+function isPlainWrapper(node: ElementInfo): boolean {
+  const { m00, m01, m10, m11 } = node.transform;
+  const identity = m00 === 1 && m01 === 0 && m10 === 0 && m11 === 1;
+  const borders = [
+    node.borders.top,
+    node.borders.right,
+    node.borders.bottom,
+    node.borders.left,
+  ];
+  return (
+    identity &&
+    node.paints.length === 0 &&
+    node.effects.length === 0 &&
+    node.opacity === undefined &&
+    node.blendMode === undefined &&
+    borders.every((side) => side.width <= 0)
+  );
+}
+
+function collectImageLayers(node: LayoutNode, out: ImageLayer[]): ImageLayer[] {
+  if (node.kind === "element") {
+    for (const layer of node.paints) {
+      if (layer.kind === "image") {
+        out.push(layer.image);
+      }
+    }
+    for (const child of node.children) {
+      collectImageLayers(child, out);
+    }
+  }
+  return out;
 }
 
 export async function buildSceneFromElement(
   element: HTMLElement,
   options: BuildSceneFromElementOptions = {}
 ): Promise<SceneBuilder> {
-  const layout = extractLayout(element);
-  if (!layout || layout.kind !== "element") {
+  const restore = captureTransforms(element);
+  let layout: LayoutNode | null;
+  try {
+    layout = extractLayout(element);
+  } finally {
+    restore();
+  }
+  if (!layout || layout.kind === "text") {
     throw new Error("Element produced no extractable layout");
   }
 
-  let root: ElementInfo = layout;
-  const nonTextChildren = root.children.filter((c) => c.kind !== "text");
-  const onlyChild = nonTextChildren[0];
-  if (nonTextChildren.length === 1 && onlyChild?.kind === "element") {
+  let root: ElementInfo | SvgInfo = layout;
+  const onlyChild = layout.kind === "element" ? layout.children[0] : undefined;
+  if (
+    layout.kind === "element" &&
+    layout.children.length === 1 &&
+    onlyChild &&
+    onlyChild.kind !== "text" &&
+    isPlainWrapper(layout)
+  ) {
     root = onlyChild;
   }
 
   const sb = new SceneBuilder();
-  const textFont = await loadTextFont();
-  const textLayout = textFont ? new TextLayoutCache(sb) : null;
+  const [font, images] = await Promise.all([
+    loadTextFont(),
+    loadImageAssets(collectImageLayers(root, [])),
+  ]);
+  const ctx: EmitContext = {
+    sb,
+    font,
+    faces: parseFontSources(options.fonts),
+    textLayout: font ? new TextLayoutCache(sb) : null,
+    images,
+    components: new Map(),
+    componentDepth: 0,
+    extractedSymbols: [],
+  };
   const requestedName = cleanLayerName(options.name);
-  if (requestedName) {
-    root = { ...root, name: requestedName };
+  if (root.kind === "svg") {
+    emitSvg(
+      ctx,
+      requestedName ? { ...root, name: requestedName } : root,
+      sb.canvasGuid,
+      root.x,
+      root.y
+    );
+  } else {
+    emitElement(
+      ctx,
+      requestedName ? { ...root, name: requestedName } : root,
+      sb.canvasGuid,
+      root.x,
+      root.y
+    );
   }
-  emitElement(sb, textLayout, textFont, root, sb.canvasGuid, root.x, root.y);
+  placeExtractedSymbols(ctx, root.width);
   return sb;
 }

@@ -4,7 +4,7 @@ interface VectorVertex {
   mirror?: number;
 }
 
-interface VectorSegment {
+export interface VectorSegment {
   vStart: number;
   vEnd: number;
   tStartX?: number;

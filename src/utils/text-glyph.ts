@@ -7,6 +7,8 @@ const CMD_QUAD_TO = 3;
 const CMD_CUBIC_TO = 4;
 
 class GlyphCommandWriter {
+  skew = 0;
+  stretch = 1;
   private readonly bytes: number[] = [];
   private readonly scratch = new ArrayBuffer(4);
   private readonly scratchView = new DataView(this.scratch);
@@ -31,15 +33,19 @@ class GlyphCommandWriter {
 }
 
 function writePoint(writer: GlyphCommandWriter, x: number, y: number): void {
-  writer.writeFloat(x);
+  writer.writeFloat(x * writer.stretch + y * writer.skew);
   writer.writeFloat(y);
 }
 
 export function encodeGlyphCommands(
   glyph: Glyph,
-  unitsPerEm: number
+  unitsPerEm: number,
+  skew = 0,
+  stretch = 1
 ): Uint8Array {
   const writer = new GlyphCommandWriter();
+  writer.skew = skew;
+  writer.stretch = stretch;
   writer.writeByte(0);
 
   const scale = unitsPerEm === 0 ? 1 : 1 / unitsPerEm;

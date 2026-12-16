@@ -37,7 +37,11 @@ function flattenCubic(
       3 * u * u * t * p1.y +
       3 * u * t * t * p2.y +
       t * t * t * p3.y;
-    out.push({ x, y });
+    if (i === steps) {
+      out.push({ x: p3.x, y: p3.y, c1: { x: p1.x, y: p1.y }, c2: { x: p2.x, y: p2.y } });
+    } else {
+      out.push({ x, y, interp: true });
+    }
   }
 }
 
@@ -48,13 +52,14 @@ function flattenQuadratic(
   steps: number,
   out: PathPoint[]
 ): void {
-  for (let i = 1; i <= steps; i += 1) {
-    const t = i / steps;
-    const u = 1 - t;
-    const x = u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x;
-    const y = u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y;
-    out.push({ x, y });
-  }
+  flattenCubic(
+    p0,
+    { x: p0.x + (2 / 3) * (p1.x - p0.x), y: p0.y + (2 / 3) * (p1.y - p0.y) },
+    { x: p2.x + (2 / 3) * (p1.x - p2.x), y: p2.y + (2 / 3) * (p1.y - p2.y) },
+    p2,
+    steps,
+    out
+  );
 }
 
 function flattenArc(
@@ -119,12 +124,33 @@ function flattenArc(
     deltaTheta += 2 * Math.PI;
   }
 
-  for (let i = 1; i <= steps; i += 1) {
-    const t = i / steps;
-    const theta = theta1 + deltaTheta * t;
-    const x = cosR * rx * Math.cos(theta) - sinR * ry * Math.sin(theta) + cx;
-    const y = sinR * rx * Math.cos(theta) + cosR * ry * Math.sin(theta) + cy;
-    out.push({ x, y });
+  const at = (theta: number): PathPoint => ({
+    x: cosR * rx * Math.cos(theta) - sinR * ry * Math.sin(theta) + cx,
+    y: sinR * rx * Math.cos(theta) + cosR * ry * Math.sin(theta) + cy,
+  });
+  const tangent = (theta: number): PathPoint => ({
+    x: -cosR * rx * Math.sin(theta) - sinR * ry * Math.cos(theta),
+    y: -sinR * rx * Math.sin(theta) + cosR * ry * Math.cos(theta),
+  });
+  const pieces = Math.max(1, Math.ceil(Math.abs(deltaTheta) / (Math.PI / 2) - 1e-9));
+  const span = deltaTheta / pieces;
+  const k = (4 / 3) * Math.tan(span / 4);
+  const perPiece = Math.max(1, Math.ceil(steps / pieces));
+  for (let piece = 0; piece < pieces; piece += 1) {
+    const a = theta1 + span * piece;
+    const b = a + span;
+    const start = piece === 0 ? p0 : at(a);
+    const end = piece === pieces - 1 ? p1 : at(b);
+    const ta = tangent(a);
+    const tb = tangent(b);
+    flattenCubic(
+      start,
+      { x: start.x + k * ta.x, y: start.y + k * ta.y },
+      { x: end.x - k * tb.x, y: end.y - k * tb.y },
+      end,
+      perPiece,
+      out
+    );
   }
 }
 
@@ -327,4 +353,19 @@ export function parseSvgPath(d: string): PathSubpath[] {
   }
 
   return subpaths.filter((s) => s.points.length >= 2);
+}
+
+export function mapSubpath(
+  sub: PathSubpath,
+  map: (p: { x: number; y: number }) => { x: number; y: number }
+): PathSubpath {
+  return {
+    closed: sub.closed,
+    points: sub.points.map((p) => ({
+      ...map(p),
+      ...(p.c1 ? { c1: map(p.c1) } : {}),
+      ...(p.c2 ? { c2: map(p.c2) } : {}),
+      ...(p.interp ? { interp: true } : {}),
+    })),
+  };
 }

@@ -19,7 +19,10 @@ export async function buildFigmaPasteHtml(
   const defs = parseSchema(schemaBytes);
   const messageIdx = findDefinition(defs, "Message");
 
-  const sb = await buildSceneFromElement(element, { name: options.name });
+  const sb = await buildSceneFromElement(element, {
+    name: options.name,
+    fonts: options.fonts,
+  });
   const message = sb.toMessage();
 
   const writer = new ByteWriter();
@@ -32,6 +35,9 @@ export async function buildFigmaPasteHtml(
       fileKey: options.fileKey ?? "html-to-figma",
       pasteID: sb.pasteID,
       dataType: "scene",
+      ...(Object.keys(sb.imageHashes).length > 0
+        ? { imageHashes: sb.imageHashes }
+        : {}),
     },
     buffer,
     options.label ?? options.name

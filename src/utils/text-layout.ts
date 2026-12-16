@@ -98,19 +98,42 @@ export class TextLayoutCache {
     };
   }
 
+  glyph(
+    font: Font,
+    char: string,
+    fontWeight: number,
+    fontSize: number,
+    skew = 0,
+    stretch = 1
+  ): { commandsBlob: number; advance: number } {
+    const coords = {
+      opsz: clamp(fontSize, 14, 32),
+      wght: clamp(fontWeight, 100, 900),
+    };
+    const variation = getVariation(font);
+    const baseGlyph = font.charToGlyph(char);
+    const glyph = variation?.getTransform(baseGlyph, coords) ?? baseGlyph;
+    return {
+      commandsBlob: this.getGlyphBlob(font, glyph, coords, skew, stretch),
+      advance: (glyph.advanceWidth ?? font.unitsPerEm) / font.unitsPerEm,
+    };
+  }
+
   private getGlyphBlob(
     font: Font,
     glyph: Glyph,
-    coords: Record<string, number>
+    coords: Record<string, number>,
+    skew = 0,
+    stretch = 1
   ): number {
-    const key = `${font.names.fullName?.en ?? "font"}:${coords.opsz}:${coords.wght}:${glyph.index}`;
+    const key = `${font.names.fullName?.en ?? "font"}:${coords.opsz}:${coords.wght}:${glyph.index}:${skew}:${stretch}`;
     const cached = this.glyphBlobs.get(key);
     if (cached !== undefined) {
       return cached;
     }
 
     const blobIndex = this.sceneBuilder.addBlob(
-      encodeGlyphCommands(glyph, font.unitsPerEm)
+      encodeGlyphCommands(glyph, font.unitsPerEm, skew, stretch)
     );
     this.glyphBlobs.set(key, blobIndex);
     return blobIndex;

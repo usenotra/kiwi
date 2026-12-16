@@ -41,12 +41,26 @@ export const SVG_GEOMETRY_SELECTOR =
 export const SVG_NS = "http://www.w3.org/2000/svg";
 export const SVG_USE_MAX_DEPTH = 8;
 export const SVG_SYMBOL_VIEWPORT_ATTRS = ["viewBox", "preserveAspectRatio"];
-export const SVG_USE_PLACEMENT_ATTRS = [
+export const SVG_USE_SKIPPED_ATTRS = new Set([
+  "href",
+  "xlink:href",
   "x",
   "y",
   "width",
   "height",
+  "id",
   "transform",
-  "style",
-  "class",
-];
+]);
+
+export const SVG_MARKER_SHAPES = "path, line, polyline, polygon";
+export const SVG_MARKER_DEFAULT_SIZE = 3;
+export const SVG_MARKER_EPSILON = 1e-6;
+export const SVG_MARKER_STYLE_PROPS = [
+  "fill",
+  "fill-opacity",
+  "stroke",
+  "stroke-width",
+  "stroke-opacity",
+  "stroke-linecap",
+  "stroke-linejoin",
+] as const;

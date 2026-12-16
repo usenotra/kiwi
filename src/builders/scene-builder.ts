@@ -5,10 +5,13 @@ import type {
   AddVectorOptions,
   DropShadowOptions,
   FigmaEffect,
+  FrameAutoLayout,
   Guid,
   NodeExtras,
+  Paint,
   SceneNode,
   SolidFill,
+  StackChildOptions,
   Transform,
 } from "../types/scene.js";
 import { encodeVectorNetwork } from "../utils/vector-network.js";
@@ -20,11 +23,16 @@ export type {
   Color,
   DerivedTextData,
   FigmaEffect,
+  GradientPaint,
+  GradientStop,
   Guid,
+  ImagePaint,
+  Paint,
   RGBA,
   SceneNode,
   SolidFill,
   TextBaseline,
+  TextStyleOverride,
   TextGlyph,
   Transform,
 } from "../types/scene.js";
@@ -82,7 +90,51 @@ export function layerBlurEffect(radius: number): FigmaEffect {
   };
 }
 
+function applyStackChild(
+  node: SceneNode,
+  stackChild: StackChildOptions | undefined
+): void {
+  if (!stackChild) {
+    return;
+  }
+  if (stackChild.positioning === "ABSOLUTE") {
+    node.stackPositioning = "ABSOLUTE";
+  }
+  if (stackChild.grow) {
+    node.stackChildPrimaryGrow = stackChild.grow;
+  }
+  if (stackChild.alignSelf && stackChild.alignSelf !== "AUTO") {
+    node.stackChildAlignSelf = stackChild.alignSelf;
+  }
+}
+
+function applyAutoLayout(
+  node: SceneNode,
+  layout: FrameAutoLayout | undefined
+): void {
+  if (!layout) {
+    return;
+  }
+  const [top, right, bottom, left] = layout.padding;
+  node.stackMode = layout.mode;
+  node.stackSpacing = layout.spacing;
+  node.stackHorizontalPadding = left;
+  node.stackVerticalPadding = top;
+  node.stackPaddingRight = right;
+  node.stackPaddingBottom = bottom;
+  node.stackPrimaryAlignItems = layout.primaryAlign;
+  node.stackCounterAlignItems = layout.counterAlign;
+  node.stackPrimarySizing = layout.primarySizing;
+  node.stackCounterSizing = layout.counterSizing;
+  node.bordersTakeSpace = false;
+  if (layout.wrap) {
+    node.stackWrap = "WRAP";
+    node.stackCounterSpacing = layout.counterSpacing ?? 0;
+  }
+}
+
 function applyNodeExtras(node: SceneNode, options: NodeExtras): void {
+  applyStackChild(node, options.stackChild);
   if (options.opacity !== undefined) {
     node.opacity = Math.max(0, Math.min(1, options.opacity));
   }
@@ -123,6 +175,7 @@ export class SceneBuilder {
 
   nodes: SceneNode[] = [];
   blobs: Uint8Array[] = [];
+  imageHashes: Record<string, string> = {};
 
   private nextLocal = 1;
   private readonly childCounts = new Map<string, number>();
@@ -202,7 +255,11 @@ export class SceneBuilder {
     return id;
   }
 
-  private nextChildPosition(parent: Guid): string {
+  allocGuid(): Guid {
+    return { sessionID: this.sessionID, localID: this.allocLocal() };
+  }
+
+  nextChildPosition(parent: Guid): string {
     const key = `${parent.sessionID}:${parent.localID}`;
     const idx = this.childCounts.get(key) ?? 0;
     this.childCounts.set(key, idx + 1);
@@ -238,7 +295,7 @@ export class SceneBuilder {
       strokeWeight: hasStroke ? (options.strokeWeight ?? 1) : 1,
       strokeAlign: "INSIDE",
       strokeJoin: "MITER",
-      fillPaints: options.fill ? [options.fill] : [],
+      fillPaints: options.fills ?? (options.fill ? [options.fill] : []),
       effects: [],
       horizontalConstraint: "MIN",
       verticalConstraint: "MIN",
@@ -256,6 +313,7 @@ export class SceneBuilder {
     };
 
     applyNodeExtras(node, options);
+    applyAutoLayout(node, options.autoLayout);
 
     if (hasRadius) {
       if (uniformRadius) {
@@ -271,7 +329,10 @@ export class SceneBuilder {
 
     if (hasStroke) {
       node.strokePaints = [stroke];
-      node.bordersTakeSpace = true;
+      node.bordersTakeSpace = !options.autoLayout;
+      if (options.dashPattern && options.dashPattern.length > 0) {
+        node.dashPattern = options.dashPattern;
+      }
     }
 
     this.nodes.push(node);
@@ -309,16 +370,20 @@ export class SceneBuilder {
       fillPaints: [solidFill(color[0], color[1], color[2], color[3])],
       textData: {
         characters: options.text,
-        lines: [
-          {
-            lineType: "PLAIN",
-            styleId: 0,
-            indentationLevel: 0,
-            sourceDirectionality: "AUTO",
-            listStartOffset: 0,
-            isFirstLineOfList: false,
-          },
-        ],
+        ...(options.characterStyleIDs && options.styleOverrideTable
+          ? {
+              characterStyleIDs: options.characterStyleIDs,
+              styleOverrideTable: options.styleOverrideTable,
+            }
+          : {}),
+        lines: options.text.split("\n").map(() => ({
+          lineType: "PLAIN",
+          styleId: 0,
+          indentationLevel: 0,
+          sourceDirectionality: "AUTO",
+          listStartOffset: 0,
+          isFirstLineOfList: false,
+        })),
       },
       derivedTextData: options.derivedTextData,
       fontName: { family: fontFamily, style: fontStyle, postscript: "" },
@@ -332,6 +397,10 @@ export class SceneBuilder {
         units: lineHeight === 0 ? "RAW" : "PIXELS",
       },
       letterSpacing: { value: letterSpacing, units: "PIXELS" },
+      ...(options.textCase ? { textCase: options.textCase } : {}),
+      ...(options.textDecoration
+        ? { textDecoration: options.textDecoration }
+        : {}),
       textAlignHorizontal: options.alignHorizontal ?? "LEFT",
       textAlignVertical: options.alignVertical ?? "TOP",
       textAutoResize: options.autoResize ?? "WIDTH_AND_HEIGHT",
@@ -342,8 +411,13 @@ export class SceneBuilder {
       detachOpticalSizeFromFontSize: true,
       stackChildAlignSelf: "AUTO",
     };
+    applyStackChild(node, options.stackChild);
     this.nodes.push(node);
     return guid;
+  }
+
+  addImage(hashHex: string, url: string): void {
+    this.imageHashes[hashHex] = url;
   }
 
   addBlob(bytes: Uint8Array): number {
@@ -381,12 +455,16 @@ export class SceneBuilder {
       strokeCap: options.strokeCap ?? "NONE",
       dashPattern: hasStroke ? options.dashPattern : undefined,
       strokeJoin: options.strokeJoin ?? "MITER",
+      miterLimit: options.miterLimit ?? 4,
       fillPaints: options.fill ? [options.fill] : [],
       effects: [],
       horizontalConstraint: "MIN",
       verticalConstraint: "MIN",
       frameMaskDisabled: true,
-      vectorData: { vectorNetworkBlob: blobIndex },
+      vectorData: {
+        vectorNetworkBlob: blobIndex,
+        normalizedSize: { x: options.width, y: options.height },
+      },
     };
 
     applyNodeExtras(node, options);

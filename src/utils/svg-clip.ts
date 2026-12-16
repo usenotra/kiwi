@@ -15,6 +15,7 @@ import type {
   StyleGetter,
 } from "../types/svg-clip.js";
 import type { PathSubpath } from "../types/svg-path.js";
+import { mapSubpath } from "./svg-path.js";
 import { applyAffine, multiplyAffine, svgTransformBetween } from "./affine.js";
 import { parseColor } from "./css-color.js";
 import { parseCssLength, parseOpacityValue, parseUrlRef } from "./css-value.js";
@@ -242,10 +243,7 @@ function mapClipChild(
     root,
     multiplyAffine(ref, svgTransformBetween(child.el, container))
   );
-  return child.subs.map((sub) => ({
-    closed: sub.closed,
-    points: sub.points.map((p) => applyAffine(total, p)),
-  }));
+  return child.subs.map((sub) => mapSubpath(sub, (p) => applyAffine(total, p)));
 }
 
 function maskSubpaths(

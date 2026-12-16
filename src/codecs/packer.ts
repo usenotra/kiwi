@@ -1,7 +1,14 @@
-import { BUFFER_RE, MAGIC, META_RE, PADDING } from "../constants/packer.js";
-import type { FigmaMetadata } from "../types/packer.js";
+import {
+  BUFFER_RE,
+  KIWI_PREFIX,
+  MAGIC,
+  META_RE,
+  PADDING,
+  ZSTD_MAGIC,
+} from "../constants/packer.js";
+import type { FigmaMetadata, UnpackBufferOptions } from "../types/packer.js";
 
-export type { FigmaMetadata } from "../types/packer.js";
+export type { FigmaMetadata, UnpackBufferOptions } from "../types/packer.js";
 
 function blobPartFromBytes(data: Uint8Array): ArrayBuffer {
   const buffer = new ArrayBuffer(data.byteLength);
@@ -76,17 +83,16 @@ export async function packBuffer(
 }
 
 export async function unpackBuffer(
-  buf: Uint8Array
-): Promise<{ schema: Uint8Array; data: Uint8Array }> {
-  if (!startsWith(buf, MAGIC)) {
-    throw new Error("not a fig-kiwij buffer");
-  }
-  if (!startsWith(buf, PADDING, MAGIC.length)) {
-    throw new Error("unexpected padding");
+  buf: Uint8Array,
+  options: UnpackBufferOptions = {}
+): Promise<{ schema: Uint8Array; data: Uint8Array; version: number }> {
+  if (!startsWith(buf, KIWI_PREFIX) || buf.length < KIWI_PREFIX.length + 4) {
+    throw new Error("not a fig-kiwi buffer");
   }
 
-  let pos = MAGIC.length + PADDING.length;
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const version = view.getUint32(KIWI_PREFIX.length, true);
+  let pos = KIWI_PREFIX.length + 4;
   const chunks: Uint8Array[] = [];
 
   while (pos < buf.length) {
@@ -98,8 +104,16 @@ export async function unpackBuffer(
         `chunk underrun at pos ${pos}: need ${length}, got ${compressed.length}`
       );
     }
-    const inflated = await inflateRaw(compressed);
-    chunks.push(inflated);
+    if (startsWith(compressed, ZSTD_MAGIC)) {
+      if (!options.zstdDecompress) {
+        throw new Error(
+          "chunk is zstd-compressed; pass options.zstdDecompress to unpack it"
+        );
+      }
+      chunks.push(await options.zstdDecompress(compressed));
+    } else {
+      chunks.push(await inflateRaw(compressed));
+    }
     pos += length;
   }
   if (pos !== buf.length) {
@@ -110,7 +124,7 @@ export async function unpackBuffer(
     throw new Error(`expected 2 chunks, got ${chunks.length}`);
   }
 
-  return { schema, data };
+  return { schema, data, version };
 }
 
 function base64Encode(bytes: Uint8Array): string {

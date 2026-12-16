@@ -1,5 +1,7 @@
 import { type Font, parse } from "opentype.js";
 
+import type { FontFaces, FontSource, FontSources } from "../types/font-family.js";
+
 let fallbackFontPromise: Promise<Font> | null = null;
 
 function base64ToArrayBuffer(base64: string): ArrayBuffer {
@@ -31,4 +33,32 @@ export async function loadTextFont(): Promise<Font | null> {
     console.warn("[kiwi] failed to load fallback text font", error);
     return null;
   }
+}
+
+function sourceBuffer(source: FontSource): ArrayBuffer {
+  if (source instanceof ArrayBuffer) {
+    return source;
+  }
+  const copy = new Uint8Array(source.byteLength);
+  copy.set(source);
+  return copy.buffer;
+}
+
+export function parseFontSources(sources: FontSources | undefined): FontFaces {
+  const faces: FontFaces = new Map();
+  for (const [family, value] of Object.entries(sources ?? {})) {
+    const list = Array.isArray(value) ? value : [value];
+    const parsed: Font[] = [];
+    for (const source of list) {
+      try {
+        parsed.push(parse(sourceBuffer(source)));
+      } catch (error) {
+        console.warn(`[kiwi] failed to parse font for ${family}`, error);
+      }
+    }
+    if (parsed.length > 0) {
+      faces.set(family.trim().toLowerCase(), parsed);
+    }
+  }
+  return faces;
 }

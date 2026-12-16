@@ -29,6 +29,44 @@ export interface SolidFill {
   blendMode: string;
 }
 
+export interface GradientStop {
+  color: Color;
+  position: number;
+}
+
+export interface GradientPaint {
+  type: "GRADIENT_LINEAR" | "GRADIENT_RADIAL";
+  stops: GradientStop[];
+  transform: Transform;
+  opacity: number;
+  visible: boolean;
+  blendMode: string;
+}
+
+export interface ImagePaint {
+  type: "IMAGE";
+  image: { hash: number[]; name: string };
+  imageThumbnail: { hash: number[]; name: string };
+  imageScaleMode: string;
+  transform: Transform;
+  originalImageWidth: number;
+  originalImageHeight: number;
+  opacity: number;
+  visible: boolean;
+  blendMode: string;
+}
+
+export type Paint = SolidFill | GradientPaint | ImagePaint;
+
+export interface TextStyleOverride {
+  styleID: number;
+  fontName?: { family: string; style: string; postscript: string };
+  fontSize?: number;
+  textDecoration?: string;
+  textCase?: string;
+  fillPaints?: Paint[];
+}
+
 export type RGBA = [number, number, number, number];
 
 export interface TextBaseline {
@@ -50,10 +88,16 @@ export interface TextGlyph {
   rotation: number;
 }
 
+export interface TextDecorationRun {
+  rects: Array<{ x: number; y: number; w: number; h: number }>;
+  styleID: number;
+}
+
 export interface DerivedTextData {
   layoutSize: { x: number; y: number };
   baselines: TextBaseline[];
   glyphs: TextGlyph[];
+  decorations?: TextDecorationRun[];
   fontMetaData?: Array<{
     key: { family: string; style: string; postscript: string };
     fontLineHeight: number;
@@ -88,7 +132,26 @@ export interface DropShadowOptions {
   color: RGBA;
 }
 
+export interface StackChildOptions {
+  positioning?: "AUTO" | "ABSOLUTE";
+  grow?: number;
+  alignSelf?: "AUTO" | "STRETCH" | "MIN" | "CENTER" | "MAX";
+}
+
+export interface FrameAutoLayout {
+  mode: "HORIZONTAL" | "VERTICAL";
+  spacing: number;
+  counterSpacing?: number;
+  wrap: boolean;
+  padding: [number, number, number, number];
+  primaryAlign: "MIN" | "CENTER" | "MAX" | "SPACE_EVENLY";
+  counterAlign: "MIN" | "CENTER" | "MAX" | "BASELINE";
+  primarySizing: "FIXED" | "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE";
+  counterSizing: "FIXED" | "RESIZE_TO_FIT_WITH_IMPLICIT_SIZE";
+}
+
 export interface NodeExtras {
+  stackChild?: StackChildOptions;
   opacity?: number;
   blendMode?: string;
   effects?: FigmaEffect[];
@@ -103,17 +166,21 @@ export interface AddFrameOptions extends NodeExtras {
   transform?: Transform;
   width: number;
   height: number;
-  fill?: SolidFill | null;
-  stroke?: SolidFill | null;
+  fill?: Paint | null;
+  fills?: Paint[];
+  stroke?: Paint | null;
   strokeWeight?: number;
+  dashPattern?: number[];
   cornerRadii?: [number, number, number, number];
   stackMode?: string;
   stackSpacing?: number;
   padding?: [number, number, number, number];
+  autoLayout?: FrameAutoLayout;
   clipsContent?: boolean;
 }
 
 export interface AddTextOptions {
+  stackChild?: StackChildOptions;
   parent: Guid;
   name?: string;
   text: string;
@@ -132,6 +199,10 @@ export interface AddTextOptions {
   alignVertical?: string;
   autoResize?: string;
   derivedTextData?: DerivedTextData;
+  textCase?: string;
+  textDecoration?: string;
+  characterStyleIDs?: number[];
+  styleOverrideTable?: TextStyleOverride[];
 }
 
 export interface AddVectorOptions extends NodeExtras {
@@ -142,11 +213,12 @@ export interface AddVectorOptions extends NodeExtras {
   transform?: Transform;
   width: number;
   height: number;
-  fill?: SolidFill | null;
-  stroke?: SolidFill | null;
+  fill?: Paint | null;
+  stroke?: Paint | null;
   strokeCap?: string;
   dashPattern?: number[];
   strokeJoin?: string;
   strokeWeight?: number;
+  miterLimit?: number;
   network: VectorNetwork;
 }

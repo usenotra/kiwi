@@ -1,0 +1,50 @@
+export const COMPONENT_ATTRIBUTE = "data-kiwi-component";
+
+export const OVERRIDE_FIELDS = [
+  "textData",
+  "fillPaints",
+  "strokePaints",
+  "strokeWeight",
+  "strokeAlign",
+  "dashPattern",
+  "effects",
+  "opacity",
+  "visible",
+  "blendMode",
+  "size",
+  "transform",
+  "cornerRadius",
+  "rectangleTopLeftCornerRadius",
+  "rectangleTopRightCornerRadius",
+  "rectangleBottomRightCornerRadius",
+  "rectangleBottomLeftCornerRadius",
+  "rectangleCornerRadiiIndependent",
+  "fontSize",
+  "fontName",
+  "lineHeight",
+  "letterSpacing",
+  "textCase",
+  "textDecoration",
+  "textAlignHorizontal",
+  "textAutoResize",
+  "stackSpacing",
+  "stackHorizontalPadding",
+  "stackVerticalPadding",
+  "stackPaddingRight",
+  "stackPaddingBottom",
+  "stackPrimaryAlignItems",
+  "stackCounterAlignItems",
+  "stackChildPrimaryGrow",
+  "stackChildAlignSelf",
+  "frameMaskDisabled",
+  "vectorData",
+  "name",
+] as const;
+
+export const ROOT_OVERRIDE_SKIP = new Set(["transform", "name"]);
+
+export const STACK_CHILD_KEYS = [
+  "stackPositioning",
+  "stackChildPrimaryGrow",
+  "stackChildAlignSelf",
+] as const;

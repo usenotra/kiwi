@@ -72,7 +72,7 @@ function transformFunction(name: string, nums: number[]): Affine | null {
   }
 }
 
-function parseSvgTransformAttr(value: string | null): Affine {
+export function parseSvgTransformAttr(value: string | null): Affine {
   let acc = IDENTITY_AFFINE;
   for (const [, name = "", args = ""] of (value ?? "").matchAll(
     SVG_TRANSFORM_FN_RE
@@ -105,4 +105,19 @@ export function svgTransformBetween(
       multiplyAffine(acc, parseSvgTransformAttr(el.getAttribute("transform"))),
     IDENTITY_AFFINE
   );
+}
+
+export function invertAffine(m: Affine): Affine | null {
+  const det = m.a * m.d - m.b * m.c;
+  if (Math.abs(det) < 1e-12) {
+    return null;
+  }
+  return {
+    a: m.d / det,
+    b: -m.b / det,
+    c: -m.c / det,
+    d: m.a / det,
+    e: (m.c * m.f - m.d * m.e) / det,
+    f: (m.b * m.e - m.a * m.f) / det,
+  };
 }

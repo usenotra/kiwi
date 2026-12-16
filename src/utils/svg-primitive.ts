@@ -60,7 +60,8 @@ function ellipsePath(attrs: SvgPrimitiveAttrs): string | null {
   }
   const cx = attrNumber(attrs.cx);
   const cy = attrNumber(attrs.cy);
-  return `M${cx - rx} ${cy}A${rx} ${ry} 0 1 0 ${cx + rx} ${cy}A${rx} ${ry} 0 1 0 ${cx - rx} ${cy}Z`;
+  const arc = `A${rx} ${ry} 0 0 1`;
+  return `M${cx + rx} ${cy}${arc} ${cx} ${cy + ry}${arc} ${cx - rx} ${cy}${arc} ${cx} ${cy - ry}${arc} ${cx + rx} ${cy}Z`;
 }
 
 function rectPath(attrs: SvgPrimitiveAttrs): string | null {

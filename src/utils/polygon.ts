@@ -56,12 +56,40 @@ export function isRectClip(subpaths: PathSubpath[]): boolean {
   );
 }
 
+export function plainSubpath(sub: PathSubpath): PathSubpath {
+  return { closed: sub.closed, points: sub.points.map((p) => ({ x: p.x, y: p.y })) };
+}
+
+export function reverseSubpath(sub: PathSubpath): PathSubpath {
+  const pts = sub.points;
+  const out: PathPoint[] = pts.map((p) => ({ x: p.x, y: p.y, ...(p.interp ? { interp: true } : {}) }));
+  for (let i = 1; i < pts.length; i += 1) {
+    const end = pts[i];
+    if (end?.c1 && end.c2) {
+      const target = out[i - findAnchorGap(pts, i)];
+      if (target) {
+        target.c1 = end.c2;
+        target.c2 = end.c1;
+      }
+    }
+  }
+  return { closed: sub.closed, points: out.reverse() };
+}
+
+function findAnchorGap(pts: PathPoint[], index: number): number {
+  let gap = 1;
+  while (index - gap > 0 && pts[index - gap]?.interp) {
+    gap += 1;
+  }
+  return gap;
+}
+
 export function withWinding(sub: PathSubpath, positive: boolean): PathSubpath {
   const area = signedSubpathArea(sub);
   if (area === 0 || area > 0 === positive) {
     return sub;
   }
-  return { closed: sub.closed, points: [...sub.points].reverse() };
+  return reverseSubpath(sub);
 }
 
 function isFillContour(sub: PathSubpath): boolean {
@@ -81,7 +109,7 @@ export function normalizeChildWinding(subs: PathSubpath[]): PathSubpath[] {
   }
   return subs.map((sub) =>
     isFillContour(sub)
-      ? { closed: sub.closed, points: [...sub.points].reverse() }
+      ? reverseSubpath(sub)
       : sub
   );
 }
@@ -138,7 +166,7 @@ export function clipSubpathToRect(
     (p) => p.y <= bounds.maxY,
     (a, b) => atY(bounds.maxY, a, b)
   );
-  return pts.length >= 3 ? { closed: true, points: pts } : null;
+  return pts.length >= 3 ? plainSubpath({ closed: true, points: pts }) : null;
 }
 
 function turnArea(a: PathPoint, b: PathPoint, c: PathPoint): number {
@@ -247,7 +275,7 @@ function triangulateSubpath(sub: PathSubpath): PathSubpath[] {
     return [];
   }
   if (cleaned.length === 3) {
-    return [{ closed: true, points: cleaned }];
+    return [plainSubpath({ closed: true, points: cleaned })];
   }
   const positive = signedSubpathArea({ closed: true, points: cleaned }) >= 0;
   const idx = cleaned.map((_, i) => i);

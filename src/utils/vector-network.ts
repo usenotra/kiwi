@@ -10,7 +10,7 @@ export function encodeVectorNetwork(network: VectorNetwork): Uint8Array {
     regionsBytes += 4;
   }
   const total =
-    16 +
+    12 +
     network.vertices.length * 12 +
     network.segments.length * 28 +
     regionsBytes;
@@ -30,25 +30,25 @@ export function encodeVectorNetwork(network: VectorNetwork): Uint8Array {
   writeU32(network.vertices.length);
   writeU32(network.segments.length);
   writeU32(network.regions.length);
-  writeU32(0);
 
   for (const v of network.vertices) {
+    writeU32(v.mirror ?? 0);
     writeF32(v.x);
     writeF32(v.y);
-    writeU32(v.mirror ?? 0);
   }
 
   for (const s of network.segments) {
+    writeU32(s.mirror ?? 0);
     writeU32(s.vStart);
     writeF32(s.tStartX ?? 0);
     writeF32(s.tStartY ?? 0);
     writeU32(s.vEnd);
     writeF32(s.tEndX ?? 0);
     writeF32(s.tEndY ?? 0);
-    writeU32(s.mirror ?? 0);
   }
 
   for (const r of network.regions) {
+    writeU32(r.windingRule === "ODD" ? 0 : 1);
     writeU32(r.loops.length);
     for (const loop of r.loops) {
       writeU32(loop.segmentIndices.length);
@@ -56,7 +56,6 @@ export function encodeVectorNetwork(network: VectorNetwork): Uint8Array {
         writeU32(i);
       }
     }
-    writeU32(r.windingRule === "ODD" ? 1 : 0);
   }
 
   return buf;
