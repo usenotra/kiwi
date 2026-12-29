@@ -1,3 +1,12 @@
+<p align="center">
+  <a href="https://kiwijs.com">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/usenotra/kiwi/main/.github/banner-dark.png" />
+      <img src="https://raw.githubusercontent.com/usenotra/kiwi/main/.github/banner-light.png" width="100%" alt="Kiwi: copy any DOM element into Figma or Paper" />
+    </picture>
+  </a>
+</p>
+
 # Kiwi by Notra
 
 Copy any DOM element to the clipboard as native Figma or Paper layers. Paste it into a Figma or Paper file and you get frames, text and vectors instead of a flat image.
