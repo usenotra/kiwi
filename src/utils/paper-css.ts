@@ -150,15 +150,25 @@ export function boxCss(
 }
 
 export function transformCss(
-  captured: CapturedTransform | undefined
+  captured: CapturedTransform | undefined,
+  absolute: boolean
 ): Record<string, unknown> {
   if (!captured) {
     return {};
   }
-  const m = captured.matrix;
+  const { matrix: m, originX, originY } = captured;
+  const linear = [m.a, m.b, m.c, m.d].map((v) => Math.round(v * 1e4) / 1e4);
+  if (!absolute) {
+    return {
+      transform: `matrix(${[...linear, round(m.e), round(m.f)].join(", ")})`,
+      transformOrigin: `${pxValue(originX)} ${pxValue(originY)}`,
+    };
+  }
+  const x = m.e + originX - m.a * originX - m.c * originY;
+  const y = m.f + originY - m.b * originX - m.d * originY;
   return {
-    transform: `matrix(${[m.a, m.b, m.c, m.d, m.e, m.f].map((v) => round(v)).join(", ")})`,
-    transformOrigin: `${pxValue(captured.originX)} ${pxValue(captured.originY)}`,
+    transform: `matrix(${[...linear, round(x), round(y)].join(", ")})`,
+    transformOrigin: "0px 0px",
   };
 }
 

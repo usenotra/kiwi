@@ -1,6 +1,7 @@
 import { SVG_NS } from "../constants/dom-to-scene.js";
 import type { BuildPaperPasteHtmlOptions } from "../types/paper.js";
 import type { PaperPasteData } from "../types/paper-scene.js";
+import { hasPseudoLayer } from "../utils/pseudo-elements.js";
 import { buildPaperEmbed, paperEmbedHtml } from "./paper-scene.js";
 
 export type {
@@ -32,7 +33,8 @@ function isVisuallyPlain(element: HTMLElement): boolean {
     style.opacity === "1" &&
     style.transform === "none" &&
     style.filter === "none" &&
-    noBorder
+    noBorder &&
+    !hasPseudoLayer(element)
   );
 }
 

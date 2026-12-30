@@ -6,7 +6,6 @@ import {
 } from "../constants/wonder.js";
 import type { PaperColor, PaperNode, PaperTree } from "../types/paper-scene.js";
 import type { BuildWonderPasteHtmlOptions, WonderRun } from "../types/wonder.js";
-import { standaloneSvg } from "../utils/svg-markup.js";
 import { paperRootElement } from "./paper.js";
 import { buildPaperTree } from "./paper-scene.js";
 
@@ -80,7 +79,7 @@ function wonderElement(tree: PaperTree): Element {
     return textElement(tree);
   }
   if (tree.svgElement) {
-    const svg = standaloneSvg(tree.svgElement, `${tree.node.id}-`);
+    const svg = tree.svgElement;
     svg.setAttribute("width", String(tree.node.props?.width));
     svg.setAttribute("height", String(tree.node.props?.height));
     svg.setAttribute("style", styleText(tree.css));
@@ -100,7 +99,7 @@ export async function buildWonderPasteHtml(
   options: BuildWonderPasteHtmlOptions = {}
 ): Promise<string> {
   const root = paperRootElement(element, options.unwrapSingleChild ?? true);
-  const tree = await buildPaperTree(root, "kiwi-");
+  const tree = await buildPaperTree(root, "kiwi-", true);
   const { width, height } = root.getBoundingClientRect();
   const output = wonderElement(tree);
   output.setAttribute(WONDER_WIDTH_ATTRIBUTE, String(Math.round(width * 100) / 100));
