@@ -12,6 +12,7 @@ import type {
   PseudoElementName,
   PseudoInsertion,
 } from "../types/capture.js";
+import { contentRects, flatChildNodes } from "./flat-tree.js";
 
 const pseudoLayers = new WeakSet<Element>();
 
@@ -112,9 +113,7 @@ function hasInlineSpacing(style: CSSStyleDeclaration): boolean {
 }
 
 function isSingleLine(el: Element): boolean {
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0);
+  const rects = contentRects(el).filter((rect) => rect.width > 0);
   const lowestTop = Math.max(...rects.map((rect) => rect.top));
   return rects.every((rect) => rect.bottom > lowestTop);
 }
@@ -130,6 +129,10 @@ function separateSpacedLayers(insertions: PseudoInsertion[]): void {
       layer.style.setProperty("display", "inline-block", "important");
     }
   }
+}
+
+function isStyleRoot(root: Node): root is Document | ShadowRoot {
+  return root instanceof Document || root instanceof ShadowRoot;
 }
 
 export function insertPseudoLayers(elements: Element[]): () => void {
@@ -151,7 +154,7 @@ export function insertPseudoLayers(elements: Element[]): () => void {
 
   const affected = new Map<HTMLElement, { values: string[]; attribute: string | null }>();
   for (const { owner } of insertions) {
-    for (const el of [owner, ...Array.from(owner.children)]) {
+    for (const el of [owner, ...flatChildNodes(owner)]) {
       if (el instanceof HTMLElement && !affected.has(el)) {
         affected.set(el, { values: styleValues(el), attribute: el.getAttribute("style") });
       }
@@ -160,13 +163,17 @@ export function insertPseudoLayers(elements: Element[]): () => void {
 
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(PSEUDO_HIDE_CSS);
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+  const roots = new Set(insertions.map(({ owner }) => owner.getRootNode()).filter(isStyleRoot));
+  for (const root of roots) {
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+  }
   for (const { owner, pseudo, layer } of insertions) {
     owner.setAttribute(PSEUDO_HIDDEN_ATTRIBUTES[pseudo], "");
+    const parent = owner.shadowRoot ?? owner;
     if (pseudo === "::before") {
-      owner.prepend(layer);
+      parent.prepend(layer);
     } else {
-      owner.append(layer);
+      parent.append(layer);
     }
   }
   for (const [el, { values }] of affected) {
@@ -185,6 +192,8 @@ export function insertPseudoLayers(elements: Element[]): () => void {
       layer.remove();
       owner.removeAttribute(PSEUDO_HIDDEN_ATTRIBUTES[pseudo]);
     }
-    document.adoptedStyleSheets = document.adoptedStyleSheets.filter((s) => s !== sheet);
+    for (const root of roots) {
+      root.adoptedStyleSheets = root.adoptedStyleSheets.filter((s) => s !== sheet);
+    }
   };
 }

@@ -42,6 +42,14 @@ import type { RichTextInfo, RichTextStyle } from "../types/rich-text.js";
 import { captureElement, capturedTransformFor } from "../utils/capture.js";
 import { parseColor } from "../utils/css-color.js";
 import { renderedFontStack } from "../utils/font-family.js";
+import { elementRect } from "../utils/element-rect.js";
+import {
+  contentRect,
+  flatChildNodes,
+  flatChildren,
+  flatDescendants,
+  layoutParent,
+} from "../utils/flat-tree.js";
 import { contentHost } from "../utils/form-fields.js";
 import { loadImageAssets } from "../utils/image-asset.js";
 import { rgbaToPaperColor } from "../utils/oklch.js";
@@ -76,7 +84,7 @@ interface WalkContext {
   images: Map<string, string>;
   counter: { value: number };
   prefix: string;
-  keepSvg: boolean;
+  asHtml: boolean;
 }
 
 function nextId(ctx: WalkContext): string {
@@ -152,23 +160,6 @@ function placement(
   return css;
 }
 
-function elementRect(el: Element, style: CSSStyleDeclaration): DOMRect {
-  const rect = el.getBoundingClientRect();
-  if (style.display !== "table-cell" || style.borderCollapse !== "collapse") {
-    return rect;
-  }
-  const left = (Number.parseFloat(style.borderLeftWidth) || 0) / 2;
-  const top = (Number.parseFloat(style.borderTopWidth) || 0) / 2;
-  const right = (Number.parseFloat(style.borderRightWidth) || 0) / 2;
-  const bottom = (Number.parseFloat(style.borderBottomWidth) || 0) / 2;
-  return new DOMRect(
-    rect.left - left,
-    rect.top - top,
-    rect.width + left + right,
-    rect.height + top + bottom
-  );
-}
-
 function paddingBox(el: Element, rect: DOMRect): PaperBox {
   const style = getComputedStyle(el);
   const left = rect.left + (Number.parseFloat(style.borderLeftWidth) || 0);
@@ -185,6 +176,9 @@ function styleFields(style: RichTextStyle): Record<string, unknown> {
   };
   if (style.italic) {
     css.fontStyle = "italic";
+  }
+  if (style.shadow !== "none") {
+    css.textShadow = style.shadow;
   }
   if (style.letterSpacing) {
     css.letterSpacing = pxValue(style.letterSpacing);
@@ -241,8 +235,11 @@ function textTree(
   parent: PaperBox | null,
   parentFlow: boolean
 ): PaperTree {
+  const { truncation } = info;
+  const cssTruncates = truncation?.lines === 1 && !ctx.asHtml;
+  const chars = truncation && !cssTruncates ? truncation.chars : info.chars;
   const counts = new Map<number, number>();
-  for (const c of info.chars) {
+  for (const c of chars) {
     counts.set(c.style, (counts.get(c.style) ?? 0) + 1);
   }
   const baseIndex = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 0;
@@ -281,7 +278,7 @@ function textTree(
     }
     current = "";
   };
-  for (const c of info.chars) {
+  for (const c of chars) {
     if (c.newline) {
       flush();
       paragraphs.push([]);
@@ -306,8 +303,17 @@ function textTree(
   if (align) {
     css.textAlign = align;
   }
-  const singleLine = paragraphs.length === 1 && info.height < base.lineHeight * 1.5;
-  if (info.autoResize === "WIDTH_AND_HEIGHT" || (singleLine && (parentFlow || info.align === "LEFT"))) {
+  const singleLine = truncation
+    ? truncation.lines === 1
+    : paragraphs.length === 1 && info.height < base.lineHeight * 1.5;
+  if (cssTruncates) {
+    Object.assign(css, {
+      width: pxValue(info.width),
+      overflow: "clip",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+    });
+  } else if (info.autoResize === "WIDTH_AND_HEIGHT" || (singleLine && (parentFlow || info.align === "LEFT"))) {
     css.width = "max-content";
   } else {
     css.width = pxValue(info.width);
@@ -320,7 +326,7 @@ function textTree(
   const id = nextId(ctx);
   const node: PaperNode = {
     id,
-    label: cleanLayerName(info.chars.map((c) => c.char).join("")) ?? "Text",
+    label: cleanLayerName(chars.map((c) => c.char).join("")) ?? "Text",
     component: "Text",
     styles: { ...css },
     "~": false,
@@ -409,7 +415,7 @@ function svgDefNode(el: Element, svg: SvgWalk): PaperSvgDefNode {
     value: "",
     parent: null,
     attributes,
-    children: Array.from(el.children).map((child) => svgDefNode(child, svg)),
+    children: flatChildren(el).map((child) => svgDefNode(child, svg)),
   };
 }
 
@@ -635,7 +641,7 @@ function svgTree(
     node.svgNonRenderedElements = walk.defs;
   }
   const tree: PaperTree = { node, children, css };
-  if (ctx.keepSvg) {
+  if (ctx.asHtml) {
     tree.svgElement = standaloneSvg(svg, `${node.id}-`);
   }
   return tree;
@@ -671,7 +677,7 @@ function imageCss(el: Element, style: CSSStyleDeclaration, images: Map<string, s
 function contentFills(el: Element, rect: DOMRect, style: CSSStyleDeclaration): boolean {
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
-  for (const child of Array.from(el.children)) {
+  for (const child of flatChildren(el)) {
     const childStyle = getComputedStyle(child);
     if (childStyle.position === "absolute" || childStyle.position === "fixed" || childStyle.display === "none") {
       continue;
@@ -680,9 +686,7 @@ function contentFills(el: Element, rect: DOMRect, style: CSSStyleDeclaration): b
     top = Math.min(top, r.top - (Number.parseFloat(childStyle.marginTop) || 0));
     bottom = Math.max(bottom, r.bottom + (Number.parseFloat(childStyle.marginBottom) || 0));
   }
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  const textRect = range.getBoundingClientRect();
+  const textRect = contentRect(el);
   if (textRect.height > 0) {
     top = Math.min(top, textRect.top);
     bottom = Math.max(bottom, textRect.bottom);
@@ -701,19 +705,17 @@ function contentFills(el: Element, rect: DOMRect, style: CSSStyleDeclaration): b
     style.flexWrap === "nowrap";
   return (
     !singleRow ||
-    el.children.length === 0 ||
-    Array.from(el.children).some((child) => setsRowHeight(child, innerBottom - innerTop))
+    flatChildren(el).length === 0 ||
+    flatChildren(el).some((child) => setsRowHeight(child, innerBottom - innerTop))
   );
 }
 
 function textFills(el: Element, rect: DOMRect, style: CSSStyleDeclaration): boolean {
   const lineHeight = Number.parseFloat(style.lineHeight);
-  if (el.children.length > 0 || !Number.isFinite(lineHeight) || lineHeight <= 0) {
+  if (flatChildren(el).length > 0 || !Number.isFinite(lineHeight) || lineHeight <= 0) {
     return false;
   }
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  const lines = Math.max(1, Math.round(range.getBoundingClientRect().height / lineHeight));
+  const lines = Math.max(1, Math.round(contentRect(el).height / lineHeight));
   const inset =
     (Number.parseFloat(style.paddingTop) || 0) +
     (Number.parseFloat(style.paddingBottom) || 0) +
@@ -766,7 +768,7 @@ function elementTree(
   if (marker) {
     children.push(markerTree(marker, ctx, box));
   }
-  const childNodes = Array.from(host.childNodes);
+  const childNodes = flatChildNodes(host);
   const wholeContent = childNodes.every(isInlineTextNode);
   let pending: Node[] = [];
   const flushText = () => {
@@ -858,7 +860,7 @@ function hugsRow(el: Element, style: CSSStyleDeclaration, rect: DOMRect): boolea
   let right = rect.left;
   let left = rect.right;
   let count = 0;
-  for (const child of Array.from(el.children)) {
+  for (const child of flatChildren(el)) {
     const childStyle = getComputedStyle(child);
     if (childStyle.position === "absolute" || childStyle.position === "fixed" || childStyle.display === "none") {
       continue;
@@ -871,9 +873,7 @@ function hugsRow(el: Element, style: CSSStyleDeclaration, rect: DOMRect): boolea
     right = Math.max(right, childRect.right + (Number.parseFloat(childStyle.marginRight) || 0));
     left = Math.min(left, childRect.left - (Number.parseFloat(childStyle.marginLeft) || 0));
   }
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  const textRect = range.getBoundingClientRect();
+  const textRect = contentRect(el);
   right = Math.max(right, textRect.right);
   if (textRect.width > 0) {
     left = Math.min(left, textRect.left);
@@ -908,9 +908,7 @@ function paddedText(
   const vertical =
     padTop + (Number.parseFloat(style.paddingBottom) || 0) + (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.borderBottomWidth) || 0);
   const width = only.css.width === "max-content" ? null : Number(String(only.css.width).replace("px", ""));
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  const natural = range.getBoundingClientRect().width;
+  const natural = contentRect(el).width;
   only.naturalFit = width === null || Math.abs(natural - width) < 1;
   const contentWidth = rect.width - horizontal;
   const contentHeight = rect.height - vertical;
@@ -938,7 +936,7 @@ function horizontalPadding(style: CSSStyleDeclaration): number {
 }
 
 function stretchedInRow(el: Element, style: CSSStyleDeclaration): boolean {
-  const parent = el.parentElement;
+  const parent = layoutParent(el);
   if (!parent) {
     return false;
   }
@@ -955,7 +953,7 @@ function stretchedInRow(el: Element, style: CSSStyleDeclaration): boolean {
 }
 
 function stretchedInColumn(el: Element, style: CSSStyleDeclaration): boolean {
-  const parent = el.parentElement;
+  const parent = layoutParent(el);
   if (!parent) {
     return false;
   }
@@ -983,7 +981,9 @@ function fillText(tree: PaperTree, rect: DOMRect, style: CSSStyleDeclaration): v
   }
   for (const target of [tree.node.styles, tree.css]) {
     delete target.width;
-    delete target.whiteSpace;
+    if (!target.textOverflow) {
+      delete target.whiteSpace;
+    }
   }
 }
 
@@ -1418,7 +1418,7 @@ function flatten(tree: PaperTree, embed: PaperEmbed): void {
 
 function collectImageUrls(root: Element): string[] {
   const urls = new Set<string>();
-  const elements = [root, ...Array.from(root.querySelectorAll("*"))].flatMap((el) => {
+  const elements = [root, ...flatDescendants(root)].flatMap((el) => {
     const host = contentHost(el);
     return host === el ? [el] : [el, ...Array.from(host.querySelectorAll("*"))];
   });
@@ -1441,7 +1441,7 @@ function collectImageUrls(root: Element): string[] {
 export async function buildPaperTree(
   element: HTMLElement,
   prefix: string,
-  keepSvg = false
+  asHtml = false
 ): Promise<PaperTree> {
   const restoreCollected = captureElement(element);
   let urls: string[];
@@ -1457,7 +1457,7 @@ export async function buildPaperTree(
   for (const [url, asset] of assets) {
     images.set(url, asset.dataUrl);
   }
-  const ctx: WalkContext = { images, counter: { value: 0 }, prefix, keepSvg };
+  const ctx: WalkContext = { images, counter: { value: 0 }, prefix, asHtml };
   const restore = captureElement(element);
   let tree: PaperTree | null;
   try {

@@ -179,6 +179,18 @@ export interface AddFrameOptions extends NodeExtras {
   clipsContent?: boolean;
 }
 
+export interface AddEllipseOptions extends NodeExtras {
+  parent: Guid;
+  name: string;
+  transform?: Transform;
+  width: number;
+  height: number;
+  fills: Paint[];
+  stroke?: Paint | null;
+  strokeWeight?: number;
+  dashPattern?: number[];
+}
+
 export interface AddTextOptions {
   stackChild?: StackChildOptions;
   parent: Guid;
@@ -198,6 +210,8 @@ export interface AddTextOptions {
   alignHorizontal?: string;
   alignVertical?: string;
   autoResize?: string;
+  maxLines?: number;
+  effects?: FigmaEffect[];
   derivedTextData?: DerivedTextData;
   textCase?: string;
   textDecoration?: string;

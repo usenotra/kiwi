@@ -14,6 +14,7 @@ import {
   DEFAULT_DESCENT_RATIO,
   DEFAULT_STRIKE_OFFSET,
   DEFAULT_UNDERLINE_OFFSET,
+  ELLIPSIS,
   LIST_MARKER_GLYPHS,
   MARKER_PADDING_PX,
   NON_TEXT_INLINE_TAGS,
@@ -28,6 +29,7 @@ import type {
   RichTextChar,
   RichTextInfo,
   RichTextStyle,
+  TextTruncation,
 } from "../types/rich-text.js";
 import type {
   DerivedTextData,
@@ -38,6 +40,8 @@ import type {
   TextStyleOverride,
 } from "../types/scene.js";
 import { parseColor } from "../utils/css-color.js";
+import { parseBoxShadow } from "../utils/css-paint.js";
+import { flatChildNodes, flatParent } from "../utils/flat-tree.js";
 import type { FontFaces } from "../types/font-family.js";
 import {
   isItalicFace,
@@ -116,14 +120,14 @@ export function isInlineTextNode(node: Node): boolean {
   if (style.opacity !== "1" || style.transform !== "none") {
     return false;
   }
-  return Array.from(node.childNodes).every(isInlineTextNode);
+  return flatChildNodes(node).every(isInlineTextNode);
 }
 
 function decorationOf(el: Element, container: Element): string {
   for (
     let node: Element | null = el;
-    node && (node === container || container.contains(node));
-    node = node.parentElement
+    node;
+    node = flatParent(node)
   ) {
     const line = getComputedStyle(node).textDecorationLine;
     if (line.includes("underline")) {
@@ -174,6 +178,7 @@ function styleFor(
     descent,
     lineHeight: lineHeightPx(style, ascent, descent),
     letterSpacing: Number.parseFloat(style.letterSpacing) || 0,
+    shadow: style.textShadow || "none",
   };
   const key = JSON.stringify(entry);
   let index = keys.get(key);
@@ -211,8 +216,8 @@ function collectChars(
   range: Range
 ): void {
   for (const node of nodes) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const parent = node.parentElement;
+    if (node instanceof Text) {
+      const parent = flatParent(node);
       const data = node.nodeValue ?? "";
       if (!parent || data.length === 0) {
         continue;
@@ -275,7 +280,7 @@ function collectChars(
         continue;
       }
       collectChars(
-        Array.from(node.childNodes),
+        flatChildNodes(node),
         container,
         chars,
         styles,
@@ -356,6 +361,72 @@ function halfLeading(line: LineGroup): number {
   return (line.lineHeight - (line.ascent + line.descent)) / 2;
 }
 
+function textWidth(style: RichTextStyle, text: string): number {
+  if (metricsContext === undefined) {
+    metricsContext = document.createElement("canvas").getContext("2d");
+  }
+  if (!metricsContext) {
+    return style.fontSize;
+  }
+  metricsContext.font = `${style.italic ? "italic" : "normal"} ${style.fontWeight} ${style.fontSize}px ${style.fontFamily}`;
+  return metricsContext.measureText(text).width;
+}
+
+function truncate(
+  chars: RichTextChar[],
+  styles: RichTextStyle[],
+  lines: LineGroup[],
+  container: Element,
+  style: CSSStyleDeclaration
+): TextTruncation | undefined {
+  const clamp = Number.parseInt(style.getPropertyValue("-webkit-line-clamp"), 10);
+  const clips = style.overflowX !== "visible";
+  const clamped = clips && clamp > 0 && lines.length > clamp;
+  const right =
+    container.getBoundingClientRect().right -
+    Number.parseFloat(style.paddingRight) -
+    Number.parseFloat(style.borderRightWidth);
+  const overflows =
+    clips &&
+    lines.length === 1 &&
+    style.textOverflow === "ellipsis" &&
+    chars.some((c) => c.right > right + 0.5);
+  if (!(clamped || overflows)) {
+    return undefined;
+  }
+  const last = lines[clamped ? clamp - 1 : 0];
+  const first = last ? chars[last.first] : undefined;
+  const firstStyle = first ? styles[first.style] : undefined;
+  if (!(last && first && firstStyle)) {
+    return undefined;
+  }
+  const width = textWidth(firstStyle, ELLIPSIS);
+  let start = last.end;
+  while (start > last.first + 1 && (chars[start - 1]?.newline || (chars[start - 1]?.right ?? 0) > right - width)) {
+    start -= 1;
+  }
+  while (clamped && start > last.first + 1 && chars[start - 1]?.char === " ") {
+    start -= 1;
+  }
+  const previous = chars[start - 1] ?? first;
+  return {
+    lines: clamped ? clamp : 1,
+    start,
+    chars: [
+      ...chars.slice(0, start),
+      {
+        char: ELLIPSIS,
+        display: ELLIPSIS,
+        style: previous.style,
+        left: previous.right,
+        right: previous.right + width,
+        baseline: previous.baseline,
+        newline: false,
+      },
+    ],
+  };
+}
+
 export function buildInlineRun(
   nodes: Node[],
   container: Element,
@@ -371,18 +442,23 @@ export function buildInlineRun(
   if (!trimmed.some((c) => c.char.trim())) {
     return null;
   }
-  const lines = groupLines(trimmed, styles);
+  const containerStyle = getComputedStyle(container);
+  const allLines = groupLines(trimmed, styles);
+  const truncation = wholeContent
+    ? truncate(trimmed, styles, allLines, container, containerStyle)
+    : undefined;
+  const lines = truncation ? groupLines(truncation.chars, styles) : allLines;
   const firstLine = lines[0];
   const lastLine = lines.at(-1);
   if (!(firstLine && lastLine)) {
     return null;
   }
-  const containerStyle = getComputedStyle(container);
   const rect = container.getBoundingClientRect();
   const blockLike =
     wholeContent && BLOCK_TEXT_DISPLAYS.has(containerStyle.display);
   const noWrap =
-    containerStyle.whiteSpace === "nowrap" || containerStyle.whiteSpace === "pre";
+    !truncation &&
+    (containerStyle.whiteSpace === "nowrap" || containerStyle.whiteSpace === "pre");
   const left = Math.min(...lines.map((l) => l.left));
   const right = Math.max(...lines.map((l) => l.right));
   const y = firstLine.baseline - firstLine.ascent - halfLeading(firstLine);
@@ -421,7 +497,12 @@ export function buildInlineRun(
     width,
     height: Math.max(1, bottom - y),
     align,
-    autoResize: align === "LEFT" && lines.length === 1 && !blockLike ? "WIDTH_AND_HEIGHT" : "HEIGHT",
+    autoResize: truncation
+      ? "NONE"
+      : align === "LEFT" && lines.length === 1 && !blockLike
+        ? "WIDTH_AND_HEIGHT"
+        : "HEIGHT",
+    truncation,
   };
 }
 
@@ -805,7 +886,8 @@ export function emitRichText(
       number,
       Array<{ x: number; y: number; w: number; h: number }>
     >();
-    info.chars.forEach((c, index) => {
+    const shown = info.truncation?.chars ?? info.chars;
+    shown.forEach((c, index) => {
       const style = info.styles[c.style];
       const x = c.left - info.x;
       if (!c.newline) {
@@ -885,7 +967,7 @@ export function emitRichText(
     const decorations: TextDecorationRun[] = [...decorationRects.entries()].map(
       ([styleID, rects]) => ({ rects, styleID })
     );
-    const baselines: TextBaseline[] = groupLines(info.chars, info.styles).map(
+    const baselines: TextBaseline[] = groupLines(shown, info.styles).map(
       (line) => ({
         position: { x: line.left - info.x, y: line.baseline - info.y },
         width: Math.max(0, line.right - line.left),
@@ -915,8 +997,8 @@ export function emitRichText(
       glyphs,
       ...(decorations.length > 0 ? { decorations } : {}),
       fontMetaData: [...metaKeys.values()],
-      truncationStartIndex: -1,
-      truncatedHeight: -1,
+      truncationStartIndex: info.truncation ? (offsets[info.truncation.start] ?? -1) : -1,
+      truncatedHeight: info.truncation ? info.height : -1,
       logicalIndexToCharacterOffsetMap: logical,
     };
   }
@@ -938,6 +1020,8 @@ export function emitRichText(
     color: base.color,
     alignHorizontal: info.align,
     autoResize: info.autoResize,
+    maxLines: info.truncation?.lines,
+    effects: parseBoxShadow(base.shadow),
     derivedTextData: derived,
     textCase: base.textCase === "ORIGINAL" ? undefined : base.textCase,
     textDecoration: base.decoration === "NONE" ? undefined : base.decoration,

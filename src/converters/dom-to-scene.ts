@@ -63,7 +63,10 @@ import {
   layerPaint,
   parseBoxShadow,
 } from "../utils/css-paint.js";
+import { elementRect } from "../utils/element-rect.js";
+import { flatChildNodes } from "../utils/flat-tree.js";
 import { contentHost } from "../utils/form-fields.js";
+import { outlineOf } from "../utils/outline.js";
 import { loadImageAssets } from "../utils/image-asset.js";
 import { isCollapsedPseudo } from "../utils/pseudo-elements.js";
 import {
@@ -440,12 +443,30 @@ function relativeTransform(
   };
 }
 
-function parseCornerRadius(s: string): number {
-  if (!s) {
-    return 0;
-  }
-  const first = s.trim().split(WHITESPACE_RE)[0];
-  return first ? parsePx(first) : 0;
+function cornerAxes(value: string, rect: DOMRect): [number, number] {
+  const [x = "0", y = x] = value.trim().split(WHITESPACE_RE);
+  const resolve = (part: string, size: number) =>
+    part.endsWith("%") ? (parsePx(part) / 100) * size : parsePx(part);
+  return [resolve(x, rect.width), resolve(y, rect.height)];
+}
+
+function parseCornerRadius(value: string, rect: DOMRect): number {
+  return Math.min(...cornerAxes(value, rect));
+}
+
+function isEllipse(style: CSSStyleDeclaration, rect: DOMRect): boolean {
+  return (
+    Math.abs(rect.width - rect.height) > 0.5 &&
+    [
+      style.borderTopLeftRadius,
+      style.borderTopRightRadius,
+      style.borderBottomRightRadius,
+      style.borderBottomLeftRadius,
+    ].every((value) => {
+      const [x, y] = cornerAxes(value, rect);
+      return Math.abs(x - rect.width / 2) < 0.5 && Math.abs(y - rect.height / 2) < 0.5;
+    })
+  );
 }
 
 function borderSide(width: string, color: string, style: string): BorderSide {
@@ -649,11 +670,11 @@ function extractLayout(node: Node): LayoutNode | null {
     };
   }
 
-  const rect = el.getBoundingClientRect();
+  const style = getComputedStyle(el);
+  const rect = elementRect(el, style);
   if ((rect.width === 0 && rect.height === 0) || isCollapsedPseudo(el, rect)) {
     return null;
   }
-  const style = getComputedStyle(el);
   if (style.display === "none" || style.visibility === "hidden") {
     return null;
   }
@@ -670,7 +691,7 @@ function extractLayout(node: Node): LayoutNode | null {
     }
     children.push(marker);
   }
-  const childNodes = Array.from(host.childNodes);
+  const childNodes = flatChildNodes(host);
   const wholeContent = childNodes.every(isInlineTextNode);
   const nameFor = (text: string, fontSize: number, fontWeight: string) =>
     textLayerName(text, fontSize, fontWeight, tag);
@@ -727,10 +748,10 @@ function extractLayout(node: Node): LayoutNode | null {
   }
 
   const cornerRadii: [number, number, number, number] = [
-    parseCornerRadius(style.borderTopLeftRadius),
-    parseCornerRadius(style.borderTopRightRadius),
-    parseCornerRadius(style.borderBottomRightRadius),
-    parseCornerRadius(style.borderBottomLeftRadius),
+    parseCornerRadius(style.borderTopLeftRadius, rect),
+    parseCornerRadius(style.borderTopRightRadius, rect),
+    parseCornerRadius(style.borderBottomRightRadius, rect),
+    parseCornerRadius(style.borderBottomLeftRadius, rect),
   ];
 
   const borders: BoxBorders = {
@@ -774,6 +795,10 @@ function extractLayout(node: Node): LayoutNode | null {
     ...elementVisuals(el, tag, style, rect, borders),
     cornerRadii,
     borders,
+    outline: outlineOf(style),
+    ellipse:
+      isEllipse(style, rect) &&
+      (uniformBorder(borders) !== null || Object.values(borders).every((side) => side.width <= 0)),
     children,
     autoLayout: inferred?.layout,
     component: cleanLayerName(el.getAttribute(COMPONENT_ATTRIBUTE)) ?? undefined,
@@ -895,12 +920,7 @@ function elementVisuals(
   const opacity = Number.parseFloat(style.opacity);
   const overflow = [style.overflowX, style.overflowY];
   const uniform = uniformBorder(borders);
-  const borderStyle = style.borderTopStyle;
-  let dashPattern: number[] | undefined;
-  if (uniform && (borderStyle === "dashed" || borderStyle === "dotted")) {
-    const w = uniform.width;
-    dashPattern = borderStyle === "dashed" ? [2 * w, 2 * w] : [w, w];
-  }
+  const dashPattern = uniform ? strokeDashes(style.borderTopStyle, uniform.width) : undefined;
   return {
     paints,
     effects,
@@ -1398,24 +1418,48 @@ function emitElementBody(
       ? solidFill(borderRgba[0], borderRgba[1], borderRgba[2], borderRgba[3])
       : null;
 
-  const frameGuid = sb.addFrame({
-    parent,
-    name: node.name,
-    transform: relativeTransform(node.transform, parentX, parentY),
+  const transform = relativeTransform(node.transform, parentX, parentY);
+  const shape = {
     width: node.width,
     height: node.height,
     fills,
-    cornerRadii: node.cornerRadii,
     stroke,
     strokeWeight: uniformStroke?.width,
     dashPattern: node.dashPattern,
+    effects: node.effects,
+  };
+  if (node.ellipse && node.children.length === 0 && !node.outline && !node.autoLayout) {
+    sb.addEllipse({
+      ...shape,
+      parent,
+      name: node.name,
+      transform,
+      opacity: node.opacity,
+      blendMode: node.blendMode,
+      stackChild: node.stackChild,
+    });
+    return;
+  }
+
+  const frameGuid = sb.addFrame({
+    ...(node.ellipse
+      ? { width: node.width, height: node.height }
+      : { ...shape, cornerRadii: node.cornerRadii }),
+    parent,
+    name: node.name,
+    transform,
     clipsContent: node.clipsContent,
     opacity: node.opacity,
     blendMode: node.blendMode,
-    effects: node.effects,
     autoLayout: node.autoLayout,
     stackChild: node.stackChild,
   });
+  const absolute: StackChildOptions | undefined = node.autoLayout
+    ? { positioning: "ABSOLUTE" }
+    : undefined;
+  if (node.ellipse) {
+    sb.addEllipse({ ...shape, parent: frameGuid, name: "Background", stackChild: absolute });
+  }
 
   for (const child of node.children) {
     if (child.kind === "text") {
@@ -1433,6 +1477,9 @@ function emitElementBody(
       emitSvg(ctx, child, frameGuid, node.x, node.y);
     } else {
       emitElement(ctx, child, frameGuid, node.x, node.y);
+      if (child.clipsContent) {
+        emitOutline(sb, child, frameGuid, relativeTransform(child.transform, node.x, node.y), absolute);
+      }
     }
   }
 
@@ -1446,6 +1493,62 @@ function emitElementBody(
       node.autoLayout !== undefined
     );
   }
+  if (!node.clipsContent) {
+    emitOutline(sb, node, frameGuid, transformAt(0, 0), absolute);
+  }
+}
+
+function emitOutline(
+  sb: SceneBuilder,
+  node: ElementInfo,
+  parent: Guid,
+  transform: Transform,
+  stackChild: StackChildOptions | undefined
+): void {
+  const { outline } = node;
+  const color = outline ? parseColor(outline.color) : null;
+  if (!(outline && color)) {
+    return;
+  }
+  const grow = outline.offset + outline.width;
+  const width = node.width + grow * 2;
+  const height = node.height + grow * 2;
+  if (width <= 0 || height <= 0) {
+    return;
+  }
+  const shape = {
+    parent,
+    name: "Outline",
+    transform: {
+      ...transform,
+      m02: transform.m02 - grow * (transform.m00 + transform.m01),
+      m12: transform.m12 - grow * (transform.m10 + transform.m11),
+    },
+    width,
+    height,
+    fills: [],
+    stroke: solidFill(...color),
+    strokeWeight: outline.width,
+    dashPattern: strokeDashes(outline.kind, outline.width),
+    stackChild,
+  };
+  if (node.ellipse) {
+    sb.addEllipse(shape);
+    return;
+  }
+  const [topLeft, topRight, bottomRight, bottomLeft] = node.cornerRadii;
+  const radius = (value: number) => (value > 0 ? Math.max(0, value + grow) : 0);
+  sb.addFrame({
+    ...shape,
+    cornerRadii: [radius(topLeft), radius(topRight), radius(bottomRight), radius(bottomLeft)],
+  });
+}
+
+function strokeDashes(kind: string, width: number): number[] | undefined {
+  if (kind === "dashed") {
+    return [2 * width, 2 * width];
+  }
+  return kind === "dotted" ? [width, width] : undefined;
 }
 
 function fixFilledAxes(
@@ -1511,6 +1614,7 @@ function isPlainWrapper(node: ElementInfo): boolean {
     identity &&
     node.paints.length === 0 &&
     node.effects.length === 0 &&
+    node.outline === undefined &&
     node.opacity === undefined &&
     node.blendMode === undefined &&
     borders.every((side) => side.width <= 0)

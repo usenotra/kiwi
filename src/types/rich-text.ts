@@ -13,6 +13,7 @@ export interface RichTextStyle {
   descent: number;
   lineHeight: number;
   letterSpacing: number;
+  shadow: string;
 }
 
 export interface RichTextChar {
@@ -23,6 +24,12 @@ export interface RichTextChar {
   right: number;
   baseline: number;
   newline: boolean;
+}
+
+export interface TextTruncation {
+  lines: number;
+  start: number;
+  chars: RichTextChar[];
 }
 
 export interface RichTextInfo extends LayoutItemFields {
@@ -36,4 +43,5 @@ export interface RichTextInfo extends LayoutItemFields {
   height: number;
   align: string;
   autoResize: string;
+  truncation?: TextTruncation;
 }
