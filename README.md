@@ -2,7 +2,7 @@
   <a href="https://kiwijs.com">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/usenotra/kiwi/main/.github/banner-dark.png" />
-      <img src="https://raw.githubusercontent.com/usenotra/kiwi/main/.github/banner-light.png" width="100%" alt="Kiwi: copy any DOM element into Figma or Paper" />
+      <img src="https://raw.githubusercontent.com/usenotra/kiwi/main/.github/banner-light.png" width="100%" alt="Kiwi: copy any DOM element into Figma, Paper or Wonder" />
     </picture>
   </a>
 </p>
