@@ -1,6 +1,6 @@
 {
   "name": "@usenotra/kiwi",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Copy DOM elements to the clipboard as native Figma, Paper and Wonder layers. By Notra.",
   "keywords": [
     "figma",
