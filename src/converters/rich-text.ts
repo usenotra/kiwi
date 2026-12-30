@@ -18,6 +18,7 @@ import {
   MARKER_PADDING_PX,
   NON_TEXT_INLINE_TAGS,
   ORDERED_LIST_TYPES,
+  PRESERVED_SPACE_MODES,
   ROMAN_NUMERALS,
   SYNTHETIC_ITALIC_SKEW,
   TEXT_TRANSFORM_CASE,
@@ -155,7 +156,7 @@ function styleFor(
   container: Element,
   styles: RichTextStyle[],
   keys: Map<string, number>
-): { index: number; preserveNewlines: boolean } {
+): { index: number; preserveNewlines: boolean; preserveSpaces: boolean } {
   const style = getComputedStyle(el);
   const fontSize = Number.parseFloat(style.fontSize) || 16;
   const { ascent, descent } = fontMetrics(style, fontSize);
@@ -181,7 +182,11 @@ function styleFor(
     styles.push(entry);
     keys.set(key, index);
   }
-  return { index, preserveNewlines: style.whiteSpace.startsWith("pre") };
+  return {
+    index,
+    preserveNewlines: style.whiteSpace.startsWith("pre"),
+    preserveSpaces: PRESERVED_SPACE_MODES.has(style.whiteSpace),
+  };
 }
 
 function displayChar(char: string, textCase: string, wordStart: boolean): string {
@@ -212,7 +217,7 @@ function collectChars(
       if (!parent || data.length === 0) {
         continue;
       }
-      const { index, preserveNewlines } = styleFor(
+      const { index, preserveNewlines, preserveSpaces } = styleFor(
         parent,
         container,
         styles,
@@ -234,7 +239,7 @@ function collectChars(
         const isNewline = preserveNewlines && raw === "\n";
         const char = isNewline ? "\n" : WS_RE.test(raw) ? " " : raw;
         const previous = chars.at(-1);
-        if (char === " " && (!previous || previous.char === " ")) {
+        if (char === " " && !preserveSpaces && (!previous || previous.char === " ")) {
           continue;
         }
         const wordStart = !previous || WS_RE.test(previous.char);

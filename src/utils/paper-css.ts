@@ -1,4 +1,5 @@
 import {
+  PAPER_ALIGN_PROPS,
   PAPER_FLEX_CONTAINER_PROPS,
   PAPER_FLEX_ITEM_PROPS,
   PAPER_FLOW_DISPLAYS,
@@ -32,7 +33,7 @@ function nonDefault(
   for (const name of names) {
     const value = String(style[name as keyof CSSStyleDeclaration] ?? "");
     if (value && value !== PAPER_PROP_DEFAULTS[name]) {
-      css[name] = value;
+      css[name] = PAPER_ALIGN_PROPS.has(name) ? value.replace("flow-", "flex-") : value;
     }
   }
 }

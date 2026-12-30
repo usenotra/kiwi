@@ -9,7 +9,7 @@
 
 # Kiwi by Notra
 
-Copy any DOM element to the clipboard as native Figma or Paper layers. Paste it into a Figma or Paper file and you get frames, text and vectors instead of a flat image.
+Copy any DOM element to the clipboard as native Figma, Paper or Wonder layers. Paste it into an open file and you get frames, text and vectors instead of a flat image.
 
 ```sh
 bun add @usenotra/kiwi
@@ -57,6 +57,18 @@ await copyAsPaper(document.querySelector("#card"));
 Paper gets its own layer format, so tables, transforms, bullets and wrapped text match the browser. Pass `{ mode: "html" }` to use Paper's HTML import instead. Text uses the font the browser actually draws, so a page that asks for a font it hasn't loaded still wraps the same way in Paper.
 
 A wrapper with a single child is unwrapped by default. Pass `{ unwrapSingleChild: false }` to keep it. An element that only contains an SVG is copied as `image/svg+xml` where the browser supports it.
+
+## Wonder
+
+```ts
+import { copyAsWonder } from "@usenotra/kiwi/wonder";
+
+await copyAsWonder(document.querySelector("#card"));
+```
+
+The element lands on the [Wonder](https://wonder.design) canvas as frames, editable text and SVG layers. Flex and grid containers keep their layout, mixed styles stay in one text layer, and tables, transforms, bullets and images match the browser. Use `buildWonderPasteHtml(element, options)` to get the paste HTML without touching the clipboard.
+
+A wrapper with a single child is unwrapped by default, as in Paper. Wonder names pasted layers itself, so layer names are not kept. It also only accepts components copied from its own canvas, so `data-kiwi-component` elements arrive as plain layers.
 
 ## Components
 
