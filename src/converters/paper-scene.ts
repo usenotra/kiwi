@@ -39,8 +39,10 @@ import type {
   PaperTree,
 } from "../types/paper-scene.js";
 import type { RichTextInfo, RichTextStyle } from "../types/rich-text.js";
+import { captureElement, capturedTransformFor } from "../utils/capture.js";
 import { parseColor } from "../utils/css-color.js";
 import { renderedFontStack } from "../utils/font-family.js";
+import { contentHost } from "../utils/form-fields.js";
 import { loadImageAssets } from "../utils/image-asset.js";
 import { rgbaToPaperColor } from "../utils/oklch.js";
 import {
@@ -52,9 +54,10 @@ import {
   pxValue,
   transformCss,
 } from "../utils/paper-css.js";
+import { isCollapsedPseudo } from "../utils/pseudo-elements.js";
+import { standaloneSvg } from "../utils/svg-markup.js";
+import { inlineSvgUses } from "../utils/svg-use.js";
 import {
-  captureTransforms,
-  capturedTransformFor,
   cleanLayerName,
   explicitElementName,
 } from "./dom-to-scene.js";
@@ -73,6 +76,7 @@ interface WalkContext {
   images: Map<string, string>;
   counter: { value: number };
   prefix: string;
+  keepSvg: boolean;
 }
 
 function nextId(ctx: WalkContext): string {
@@ -122,6 +126,10 @@ function labelFor(el: Element, fallback: string): string {
   );
 }
 
+function isAbsolute(parentFlow: boolean, style: CSSStyleDeclaration | null): boolean {
+  return !parentFlow || style?.position === "absolute" || style?.position === "fixed";
+}
+
 function placement(
   rect: PaperBox,
   parent: PaperBox | null,
@@ -131,9 +139,7 @@ function placement(
   if (!parent) {
     return {};
   }
-  const absolute =
-    !parentFlow ||
-    (style !== null && (style.position === "absolute" || style.position === "fixed"));
+  const absolute = isAbsolute(parentFlow, style);
   const css: Record<string, unknown> = parentFlow && style ? itemCss(style) : {};
   if (absolute) {
     css.position = "absolute";
@@ -575,6 +581,7 @@ function svgTree(
 ): PaperTree {
   const rect = svg.getBoundingClientRect();
   const style = getComputedStyle(svg);
+  const restoreUses = inlineSvgUses(svg);
   const walk: SvgWalk = { defs: [], ids: new Map() };
   const prefix = `k${ctx.counter.value}_`;
   for (const withId of Array.from(svg.querySelectorAll("[id]"))) {
@@ -595,7 +602,7 @@ function svgTree(
     width: pxValue(rect.width),
     height: pxValue(rect.height),
     color,
-    ...transformCss(capturedTransformFor(svg)),
+    ...transformCss(capturedTransformFor(svg), isAbsolute(parentFlow, style)),
     ...placement(
       { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
       parent,
@@ -614,6 +621,7 @@ function svgTree(
       children.push(sub);
     }
   }
+  restoreUses();
   const title = svg.querySelector(":scope > title")?.textContent;
   const node: PaperNode = {
     id: nextId(ctx),
@@ -626,7 +634,11 @@ function svgTree(
   if (walk.defs.length > 0) {
     node.svgNonRenderedElements = walk.defs;
   }
-  return { node, children, css, svgElement: svg };
+  const tree: PaperTree = { node, children, css };
+  if (ctx.keepSvg) {
+    tree.svgElement = standaloneSvg(svg, `${node.id}-`);
+  }
+  return tree;
 }
 
 function imageCss(el: Element, style: CSSStyleDeclaration, images: Map<string, string>): Record<string, unknown> {
@@ -742,10 +754,11 @@ function elementTree(
     return null;
   }
   const rect = elementRect(el, style);
-  if (rect.width === 0 && rect.height === 0) {
+  if ((rect.width === 0 && rect.height === 0) || isCollapsedPseudo(el, rect)) {
     return null;
   }
-  const flow = isFlowContainer(style);
+  const host = contentHost(el);
+  const flow = host === el && isFlowContainer(style);
   const box = paddingBox(el, rect);
   const children: PaperTree[] = [];
   const nameFor = (text: string) => cleanLayerName(text) ?? "Text";
@@ -753,14 +766,14 @@ function elementTree(
   if (marker) {
     children.push(markerTree(marker, ctx, box));
   }
-  const childNodes = Array.from(el.childNodes);
+  const childNodes = Array.from(host.childNodes);
   const wholeContent = childNodes.every(isInlineTextNode);
   let pending: Node[] = [];
   const flushText = () => {
     if (pending.length === 0) {
       return;
     }
-    const run = buildInlineRun(pending, el, wholeContent, nameFor);
+    const run = buildInlineRun(pending, host, wholeContent, nameFor);
     if (run) {
       children.push(textTree(run, ctx, box, flow));
     }
@@ -781,7 +794,7 @@ function elementTree(
   }
   flushText();
 
-  const fit = flow ? null : paddedText(el, children, box, rect, style);
+  const fit = flow ? null : paddedText(host, children, box, rect, style);
   const hug = fit !== null;
   const stretchedX = parentFlow && stretchedInColumn(el, style);
   const stretchedY = parentFlow && stretchedInRow(el, style);
@@ -796,7 +809,7 @@ function elementTree(
     ...(hug ? { display: "flex", flexDirection: "column" } : {}),
     ...boxCss(style, ctx.images),
     ...imageCss(el, style, ctx.images),
-    ...transformCss(capturedTransformFor(el)),
+    ...transformCss(capturedTransformFor(el), isAbsolute(parentFlow, style)),
   };
   if (fit) {
     if (!(fit.hugWidth || stretchedX)) {
@@ -1405,7 +1418,11 @@ function flatten(tree: PaperTree, embed: PaperEmbed): void {
 
 function collectImageUrls(root: Element): string[] {
   const urls = new Set<string>();
-  for (const el of [root, ...Array.from(root.querySelectorAll("*"))]) {
+  const elements = [root, ...Array.from(root.querySelectorAll("*"))].flatMap((el) => {
+    const host = contentHost(el);
+    return host === el ? [el] : [el, ...Array.from(host.querySelectorAll("*"))];
+  });
+  for (const el of elements) {
     if (el instanceof HTMLImageElement) {
       const url = el.currentSrc || el.src;
       if (url && !url.startsWith("data:")) {
@@ -1423,9 +1440,16 @@ function collectImageUrls(root: Element): string[] {
 
 export async function buildPaperTree(
   element: HTMLElement,
-  prefix: string
+  prefix: string,
+  keepSvg = false
 ): Promise<PaperTree> {
-  const urls = collectImageUrls(element);
+  const restoreCollected = captureElement(element);
+  let urls: string[];
+  try {
+    urls = collectImageUrls(element);
+  } finally {
+    restoreCollected();
+  }
   const assets = await loadImageAssets(
     urls.map((url) => ({ url, scaleMode: "FILL" }))
   );
@@ -1433,8 +1457,8 @@ export async function buildPaperTree(
   for (const [url, asset] of assets) {
     images.set(url, asset.dataUrl);
   }
-  const ctx: WalkContext = { images, counter: { value: 0 }, prefix };
-  const restore = captureTransforms(element);
+  const ctx: WalkContext = { images, counter: { value: 0 }, prefix, keepSvg };
+  const restore = captureElement(element);
   let tree: PaperTree | null;
   try {
     tree = elementTree(element, ctx, null, false);

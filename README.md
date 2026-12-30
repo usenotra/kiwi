@@ -70,6 +70,16 @@ The element lands on the [Wonder](https://wonder.design) canvas as frames, edita
 
 A wrapper with a single child is unwrapped by default, as in Paper. Wonder names pasted layers itself, so layer names are not kept. It also only accepts components copied from its own canvas, so `data-kiwi-component` elements arrive as plain layers.
 
+## What gets captured
+
+Every target reads what the browser draws, not only the elements in the DOM:
+
+- `::before` and `::after` become layers of their own, or join the text they sit in. Pseudo-elements that use CSS counters are skipped.
+- Inputs, textareas and selects keep their value or placeholder. Passwords are copied as dots. Native checkboxes and radio buttons are redrawn as vectors.
+- `<use>` icons are resolved, including symbols defined elsewhere on the page.
+
+The page is changed for a moment while Kiwi measures it and put back before the browser paints.
+
 ## Components
 
 Mark an element with `data-kiwi-component="Name"` to copy it as a component. In Figma, the first copy becomes the main component and the rest become instances. In Paper, copies that differ only in text or color become instances with text and color props.

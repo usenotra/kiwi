@@ -26,7 +26,6 @@ import type {
   BorderSide,
   BoxBorders,
   BuildSceneFromElementOptions,
-  CapturedTransform,
   ElementInfo,
   EmitContext,
   LayoutNode,
@@ -53,6 +52,7 @@ import {
   inferAutoLayout,
   inferPaddedBox,
 } from "../utils/auto-layout.js";
+import { captureElement, capturedTransformFor } from "../utils/capture.js";
 import { diffInstance } from "../utils/components.js";
 import { parseColor } from "../utils/css-color.js";
 import { parseBlendMode } from "../utils/css-value.js";
@@ -63,7 +63,9 @@ import {
   layerPaint,
   parseBoxShadow,
 } from "../utils/css-paint.js";
+import { contentHost } from "../utils/form-fields.js";
 import { loadImageAssets } from "../utils/image-asset.js";
+import { isCollapsedPseudo } from "../utils/pseudo-elements.js";
 import {
   svgGradientSpec,
   svgPaintFallback,
@@ -409,7 +411,7 @@ function parsePx(s: string): number {
 }
 
 function elementTransform(el: Element, rect: DOMRect): Transform {
-  const captured = capturedTransforms.get(el);
+  const captured = capturedTransformFor(el);
   if (!captured) {
     return transformAt(rect.left, rect.top);
   }
@@ -423,99 +425,6 @@ function elementTransform(el: Element, rect: DOMRect): Transform {
     m11: matrix.d,
     m12:
       rect.top + originY + matrix.f - matrix.b * originX - matrix.d * originY,
-  };
-}
-
-const capturedTransforms = new Map<Element, CapturedTransform>();
-
-export function capturedTransformFor(el: Element): CapturedTransform | undefined {
-  return capturedTransforms.get(el);
-}
-
-function parsePxPair(value: string): [number, number] {
-  const [a, b] = value.trim().split(WHITESPACE_RE);
-  return [Number.parseFloat(a ?? "0") || 0, Number.parseFloat(b ?? "0") || 0];
-}
-
-function individualTransform(style: CSSStyleDeclaration): DOMMatrix {
-  let matrix = new DOMMatrix();
-  const translate = style.getPropertyValue("translate").trim();
-  if (translate && translate !== "none") {
-    const [tx, ty] = parsePxPair(translate);
-    matrix = matrix.translate(tx, ty);
-  }
-  const rotate = style.getPropertyValue("rotate").trim();
-  if (rotate && rotate !== "none") {
-    const parts = rotate.split(WHITESPACE_RE);
-    const angle = parts.at(-1) ?? "0deg";
-    const deg = Number.parseFloat(angle);
-    if (Number.isFinite(deg) && (parts.length === 1 || parts[0] === "z")) {
-      matrix = matrix.rotate(angle.endsWith("rad") ? (deg * 180) / Math.PI : deg);
-    }
-  }
-  const scale = style.getPropertyValue("scale").trim();
-  if (scale && scale !== "none") {
-    const [sxRaw, syRaw] = scale.split(WHITESPACE_RE);
-    const sx = Number.parseFloat(sxRaw ?? "1");
-    const sy = syRaw === undefined ? sx : Number.parseFloat(syRaw);
-    matrix = matrix.scale(Number.isFinite(sx) ? sx : 1, Number.isFinite(sy) ? sy : 1);
-  }
-  if (style.transform && style.transform !== "none") {
-    matrix = matrix.multiply(new DOMMatrix(style.transform));
-  }
-  return matrix;
-}
-
-const TRANSFORM_PROPERTIES = ["transform", "translate", "rotate", "scale"];
-
-export function captureTransforms(root: Element): () => void {
-  capturedTransforms.clear();
-  const restores: Array<() => void> = [];
-  const elements = [root, ...Array.from(root.querySelectorAll("*"))];
-  for (const el of elements) {
-    if (!(el instanceof HTMLElement || el instanceof SVGSVGElement)) {
-      continue;
-    }
-    const style = getComputedStyle(el);
-    const has = TRANSFORM_PROPERTIES.some((name) => {
-      const value = style.getPropertyValue(name).trim();
-      return value !== "" && value !== "none";
-    });
-    if (!has) {
-      continue;
-    }
-    const matrix = individualTransform(style);
-    if (!matrix.is2D || matrix.isIdentity) {
-      continue;
-    }
-    const [originX, originY] = parsePxPair(style.transformOrigin);
-    capturedTransforms.set(el, { matrix, originX, originY });
-    const saved = TRANSFORM_PROPERTIES.map(
-      (name) =>
-        [
-          name,
-          el.style.getPropertyValue(name),
-          el.style.getPropertyPriority(name),
-        ] as const
-    );
-    for (const name of TRANSFORM_PROPERTIES) {
-      el.style.setProperty(name, "none", "important");
-    }
-    restores.push(() => {
-      for (const [name, value, priority] of saved) {
-        if (value) {
-          el.style.setProperty(name, value, priority);
-        } else {
-          el.style.removeProperty(name);
-        }
-      }
-    });
-  }
-  return () => {
-    for (const restore of restores.reverse()) {
-      restore();
-    }
-    capturedTransforms.clear();
   };
 }
 
@@ -741,7 +650,7 @@ function extractLayout(node: Node): LayoutNode | null {
   }
 
   const rect = el.getBoundingClientRect();
-  if (rect.width === 0 && rect.height === 0) {
+  if ((rect.width === 0 && rect.height === 0) || isCollapsedPseudo(el, rect)) {
     return null;
   }
   const style = getComputedStyle(el);
@@ -753,21 +662,22 @@ function extractLayout(node: Node): LayoutNode | null {
   const marker = listMarker(el, style, (text, fontSize, fontWeight) =>
     textLayerName(text, fontSize, fontWeight, tag)
   );
-  const isFlex = FLEX_DISPLAYS.has(style.display);
+  const host = contentHost(el);
+  const isFlex = host === el && FLEX_DISPLAYS.has(style.display);
   if (marker) {
     if (isFlex) {
       marker.flexItem = { absolute: true, grow: 0, alignSelf: "auto" };
     }
     children.push(marker);
   }
-  const childNodes = Array.from(el.childNodes);
+  const childNodes = Array.from(host.childNodes);
   const wholeContent = childNodes.every(isInlineTextNode);
   const nameFor = (text: string, fontSize: number, fontWeight: string) =>
     textLayerName(text, fontSize, fontWeight, tag);
   let pending: Node[] = [];
   const flush = () => {
     if (pending.length > 0) {
-      const run = buildInlineRun(pending, el, wholeContent, nameFor);
+      const run = buildInlineRun(pending, host, wholeContent, nameFor);
       if (run) {
         children.push(run);
       }
@@ -846,6 +756,11 @@ function extractLayout(node: Node): LayoutNode | null {
     ),
   };
 
+  const triangle = borderTriangle(el, rect, borders);
+  if (triangle) {
+    return triangle;
+  }
+
   return {
     kind: "element",
     name: elementLayerName(el, tag, style, rect, cornerRadii, borders),
@@ -862,6 +777,69 @@ function extractLayout(node: Node): LayoutNode | null {
     children,
     autoLayout: inferred?.layout,
     component: cleanLayerName(el.getAttribute(COMPONENT_ATTRIBUTE)) ?? undefined,
+  };
+}
+
+function borderTriangle(
+  el: Element,
+  rect: DOMRect,
+  borders: BoxBorders
+): SvgInfo | null {
+  const { top, right, bottom, left } = borders;
+  const horizontal = left.width + right.width;
+  const vertical = top.width + bottom.width;
+  if (
+    el.childNodes.length > 0 ||
+    horizontal <= 0 ||
+    vertical <= 0 ||
+    Math.abs(horizontal - rect.width) > 0.5 ||
+    Math.abs(vertical - rect.height) > 0.5
+  ) {
+    return null;
+  }
+  const corners = [
+    { x: rect.left, y: rect.top },
+    { x: rect.right, y: rect.top },
+    { x: rect.right, y: rect.bottom },
+    { x: rect.left, y: rect.bottom },
+  ];
+  const tip = { x: rect.left + left.width, y: rect.top + top.width };
+  const shapes = [top, right, bottom, left].flatMap((side, i): SvgShape[] => {
+    const start = corners[i];
+    const end = corners[(i + 1) % 4];
+    const color = side.width > 0 ? parseColor(side.color) : null;
+    if (!(color && color[3] > 0 && start && end)) {
+      return [];
+    }
+    return [
+      {
+        ...CLIP_MASK_SHAPE,
+        fill: side.color,
+        subpaths: [{ points: [start, end, tip], closed: true }],
+      },
+    ];
+  });
+  if (shapes.length === 0) {
+    return null;
+  }
+  return {
+    kind: "svg",
+    name: titleCase(el.tagName.toLowerCase()),
+    x: rect.left,
+    y: rect.top,
+    width: rect.width,
+    height: rect.height,
+    transform: transformAt(rect.left, rect.top),
+    background: "transparent",
+    color: "",
+    shapes,
+    texts: [],
+    clips: [],
+    effectGroups: [],
+    clipsContent: false,
+    opacity: undefined,
+    blendMode: undefined,
+    effects: [],
   };
 }
 
@@ -1557,7 +1535,7 @@ export async function buildSceneFromElement(
   element: HTMLElement,
   options: BuildSceneFromElementOptions = {}
 ): Promise<SceneBuilder> {
-  const restore = captureTransforms(element);
+  const restore = captureElement(element);
   let layout: LayoutNode | null;
   try {
     layout = extractLayout(element);

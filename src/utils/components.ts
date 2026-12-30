@@ -96,13 +96,13 @@ function pushDerived(
   path: Guid[],
   diff: Record<string, unknown>,
   other: SceneNode,
-  root: boolean
+  resized: boolean
 ): void {
   const entry: DerivedSymbolEntry = { guidPath: { guids: path } };
   if ("textData" in diff && other.derivedTextData) {
     entry.derivedTextData = other.derivedTextData;
   }
-  if (!root && ("size" in diff || "transform" in diff)) {
+  if (resized || "transform" in diff) {
     entry.size = other.size;
     entry.transform = other.transform;
   }
@@ -160,6 +160,7 @@ function matchTree(main: Tree, other: Tree, root: boolean, rootGuid: Guid, out: 
   if ("vectorData" in diff) {
     return false;
   }
+  const resized = !root && "size" in diff;
   if (m.type === "TEXT" && "size" in diff) {
     diff.textAutoResize = sameHeight(m, o) ? "WIDTH_AND_HEIGHT" : "NONE";
     if (diff.textAutoResize === "WIDTH_AND_HEIGHT") {
@@ -168,7 +169,7 @@ function matchTree(main: Tree, other: Tree, root: boolean, rootGuid: Guid, out: 
   }
   if (Object.keys(diff).length > 0) {
     out.overrides.push({ guidPath: { guids: path }, ...diff });
-    pushDerived(out.derived, path, diff, o, root);
+    pushDerived(out.derived, path, diff, o, resized);
   }
   if (!root && m.type === "INSTANCE") {
     if (guidKey(symbolOf(m)) !== guidKey(symbolOf(o))) {
