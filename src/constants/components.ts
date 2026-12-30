@@ -27,6 +27,8 @@ export const OVERRIDE_FIELDS = [
   "textDecoration",
   "textAlignHorizontal",
   "textAutoResize",
+  "textTruncation",
+  "maxLines",
   "stackSpacing",
   "stackHorizontalPadding",
   "stackVerticalPadding",

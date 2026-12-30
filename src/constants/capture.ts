@@ -23,6 +23,7 @@ export const PSEUDO_SKIPPED_TAGS = new Set([
   "input",
   "object",
   "select",
+  "slot",
   "textarea",
   "video",
 ]);

@@ -1,5 +1,6 @@
 import { IDENTITY_TRANSFORM } from "../constants/scene.js";
 import type {
+  AddEllipseOptions,
   AddFrameOptions,
   AddTextOptions,
   AddVectorOptions,
@@ -339,6 +340,40 @@ export class SceneBuilder {
     return guid;
   }
 
+  addEllipse(options: AddEllipseOptions): Guid {
+    const guid = this.allocGuid();
+    const node: SceneNode = {
+      guid,
+      phase: "CREATED",
+      parentIndex: {
+        guid: options.parent,
+        position: this.nextChildPosition(options.parent),
+      },
+      type: "ELLIPSE",
+      name: options.name,
+      visible: true,
+      opacity: 1,
+      size: { x: options.width, y: options.height },
+      transform: optionTransform(options),
+      strokeWeight: options.strokeWeight ?? 1,
+      strokeAlign: "INSIDE",
+      strokeJoin: "MITER",
+      fillPaints: options.fills,
+      effects: [],
+      horizontalConstraint: "MIN",
+      verticalConstraint: "MIN",
+    };
+    applyNodeExtras(node, options);
+    if (options.stroke) {
+      node.strokePaints = [options.stroke];
+      if (options.dashPattern && options.dashPattern.length > 0) {
+        node.dashPattern = options.dashPattern;
+      }
+    }
+    this.nodes.push(node);
+    return guid;
+  }
+
   addText(options: AddTextOptions): Guid {
     const guid: Guid = {
       sessionID: this.sessionID,
@@ -412,6 +447,13 @@ export class SceneBuilder {
       stackChildAlignSelf: "AUTO",
     };
     applyStackChild(node, options.stackChild);
+    if (options.maxLines !== undefined) {
+      node.textTruncation = "ENDING";
+      node.maxLines = options.maxLines;
+    }
+    if (options.effects && options.effects.length > 0) {
+      node.effects = options.effects;
+    }
     this.nodes.push(node);
     return guid;
   }

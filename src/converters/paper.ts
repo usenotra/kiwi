@@ -1,6 +1,7 @@
 import { SVG_NS } from "../constants/dom-to-scene.js";
 import type { BuildPaperPasteHtmlOptions } from "../types/paper.js";
 import type { PaperPasteData } from "../types/paper-scene.js";
+import { outlineOf } from "../utils/outline.js";
 import { hasPseudoLayer } from "../utils/pseudo-elements.js";
 import { buildPaperEmbed, paperEmbedHtml } from "./paper-scene.js";
 
@@ -34,6 +35,7 @@ function isVisuallyPlain(element: HTMLElement): boolean {
     style.transform === "none" &&
     style.filter === "none" &&
     noBorder &&
+    !outlineOf(style) &&
     !hasPseudoLayer(element)
   );
 }
@@ -42,7 +44,7 @@ export function paperRootElement(
   element: HTMLElement,
   unwrapSingleChild: boolean
 ): HTMLElement {
-  if (!unwrapSingleChild) {
+  if (!unwrapSingleChild || element.shadowRoot) {
     return element;
   }
 

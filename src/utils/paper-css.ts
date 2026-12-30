@@ -9,6 +9,7 @@ import {
 } from "../constants/paper-scene.js";
 import type { CapturedTransform } from "../types/dom-to-scene.js";
 import { parseColor } from "./css-color.js";
+import { outlineOf } from "./outline.js";
 
 const URL_RE = /url\((['"]?)(.*?)\1\)/g;
 
@@ -128,6 +129,14 @@ export function boxCss(
         css[radiusNames[i] as string] = r;
       }
     });
+  }
+
+  const outline = outlineOf(style);
+  if (outline) {
+    css.outline = `${pxValue(outline.width)} ${outline.kind} ${outline.color}`;
+    if (outline.offset !== 0) {
+      css.outlineOffset = pxValue(outline.offset);
+    }
   }
 
   const bg = parseColor(style.backgroundColor);

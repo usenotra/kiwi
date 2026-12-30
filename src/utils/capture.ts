@@ -1,6 +1,7 @@
 import { TRANSFORM_PROPERTIES } from "../constants/capture.js";
 import { WHITESPACE_RE } from "../constants/dom-to-scene.js";
 import type { CapturedTransform } from "../types/dom-to-scene.js";
+import { flatDescendants } from "./flat-tree.js";
 import { mountFieldContents } from "./form-fields.js";
 import { insertPseudoLayers } from "./pseudo-elements.js";
 
@@ -98,17 +99,13 @@ function captureTransforms(elements: Element[]): () => void {
   };
 }
 
-function descendants(root: Element): Element[] {
-  return Array.from(root.querySelectorAll("*"));
-}
-
 export function captureElement(root: Element): () => void {
-  const removePseudos = insertPseudoLayers([root, ...descendants(root)]);
-  const elements = [root, ...descendants(root)];
+  const removePseudos = insertPseudoLayers([root, ...flatDescendants(root)]);
+  const elements = [root, ...flatDescendants(root)];
   const fields = mountFieldContents(elements);
   const restoreTransforms = captureTransforms([
     ...elements,
-    ...fields.hosts.flatMap(descendants),
+    ...fields.hosts.flatMap(flatDescendants),
   ]);
   fields.place();
   return () => {

@@ -20,6 +20,7 @@ export const BLOCK_TEXT_DISPLAYS = new Set([
   "table-caption",
   "inline-block",
   "flow-root",
+  "-webkit-box",
 ]);
 
 export const TEXT_TRANSFORM_CASE: Record<string, string> = {
@@ -75,3 +76,5 @@ export const DEFAULT_DECORATION_THICKNESS = 0.0682;
 export const MARKER_PADDING_PX = 7;
 
 export const PRESERVED_SPACE_MODES = new Set(["pre", "pre-wrap", "break-spaces"]);
+
+export const ELLIPSIS = "\u2026";

@@ -33,6 +33,13 @@ export interface BoxBorders {
   left: BorderSide;
 }
 
+export interface ElementOutline {
+  width: number;
+  color: string;
+  kind: string;
+  offset: number;
+}
+
 export interface ElementInfo extends LayoutItemFields {
   kind: "element";
   name: string;
@@ -51,6 +58,8 @@ export interface ElementInfo extends LayoutItemFields {
   dashPattern?: number[];
   cornerRadii: [number, number, number, number];
   borders: BoxBorders;
+  outline?: ElementOutline;
+  ellipse?: boolean;
   children: LayoutNode[];
   autoLayout?: FrameAutoLayout;
   component?: string;
