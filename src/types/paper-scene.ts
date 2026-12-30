@@ -147,6 +147,7 @@ export interface PaperTree {
   singleLine?: boolean;
   naturalFit?: boolean;
   svgAttrs?: Record<string, string>;
+  svgElement?: SVGSVGElement;
 }
 
 export interface PaperBox {

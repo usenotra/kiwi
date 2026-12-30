@@ -36,7 +36,7 @@ function isVisuallyPlain(element: HTMLElement): boolean {
   );
 }
 
-function paperRootElement(
+export function paperRootElement(
   element: HTMLElement,
   unwrapSingleChild: boolean
 ): HTMLElement {

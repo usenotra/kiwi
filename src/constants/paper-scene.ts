@@ -52,6 +52,15 @@ export const PAPER_FLEX_ITEM_PROPS = [
   "marginLeft",
 ] as const;
 
+export const PAPER_ALIGN_PROPS = new Set<string>([
+  "justifyContent",
+  "justifyItems",
+  "justifySelf",
+  "alignContent",
+  "alignItems",
+  "alignSelf",
+]);
+
 export const PAPER_VISUAL_PROPS = [
   "backgroundImage",
   "backgroundSize",

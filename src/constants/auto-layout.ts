@@ -6,10 +6,12 @@ export const JUSTIFY_PREFERENCE: Record<string, "MIN" | "CENTER" | "MAX"> = {
   normal: "MIN",
   start: "MIN",
   "flex-start": "MIN",
+  "flow-start": "MIN",
   left: "MIN",
   center: "CENTER",
   end: "MAX",
   "flex-end": "MAX",
+  "flow-end": "MAX",
   right: "MAX",
 };
 
@@ -18,11 +20,13 @@ export const ALIGN_PREFERENCE: Record<string, "MIN" | "CENTER" | "MAX"> = {
   stretch: "MIN",
   start: "MIN",
   "flex-start": "MIN",
+  "flow-start": "MIN",
   "self-start": "MIN",
   baseline: "MIN",
   center: "CENTER",
   end: "MAX",
   "flex-end": "MAX",
+  "flow-end": "MAX",
   "self-end": "MAX",
 };
 

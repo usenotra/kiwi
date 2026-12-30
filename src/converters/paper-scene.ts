@@ -146,6 +146,23 @@ function placement(
   return css;
 }
 
+function elementRect(el: Element, style: CSSStyleDeclaration): DOMRect {
+  const rect = el.getBoundingClientRect();
+  if (style.display !== "table-cell" || style.borderCollapse !== "collapse") {
+    return rect;
+  }
+  const left = (Number.parseFloat(style.borderLeftWidth) || 0) / 2;
+  const top = (Number.parseFloat(style.borderTopWidth) || 0) / 2;
+  const right = (Number.parseFloat(style.borderRightWidth) || 0) / 2;
+  const bottom = (Number.parseFloat(style.borderBottomWidth) || 0) / 2;
+  return new DOMRect(
+    rect.left - left,
+    rect.top - top,
+    rect.width + left + right,
+    rect.height + top + bottom
+  );
+}
+
 function paddingBox(el: Element, rect: DOMRect): PaperBox {
   const style = getComputedStyle(el);
   const left = rect.left + (Number.parseFloat(style.borderLeftWidth) || 0);
@@ -609,7 +626,7 @@ function svgTree(
   if (walk.defs.length > 0) {
     node.svgNonRenderedElements = walk.defs;
   }
-  return { node, children, css };
+  return { node, children, css, svgElement: svg };
 }
 
 function imageCss(el: Element, style: CSSStyleDeclaration, images: Map<string, string>): Record<string, unknown> {
@@ -663,7 +680,48 @@ function contentFills(el: Element, rect: DOMRect, style: CSSStyleDeclaration): b
   }
   const innerTop = rect.top + (Number.parseFloat(style.borderTopWidth) || 0) + (Number.parseFloat(style.paddingTop) || 0);
   const innerBottom = rect.bottom - (Number.parseFloat(style.borderBottomWidth) || 0) - (Number.parseFloat(style.paddingBottom) || 0);
-  return Math.abs(top - innerTop) < 1 && Math.abs(bottom - innerBottom) < 1;
+  if (Math.abs(top - innerTop) >= 1 || Math.abs(bottom - innerBottom) >= 1) {
+    return false;
+  }
+  const singleRow =
+    style.display.endsWith("flex") &&
+    style.flexDirection.startsWith("row") &&
+    style.flexWrap === "nowrap";
+  return (
+    !singleRow ||
+    el.children.length === 0 ||
+    Array.from(el.children).some((child) => setsRowHeight(child, innerBottom - innerTop))
+  );
+}
+
+function textFills(el: Element, rect: DOMRect, style: CSSStyleDeclaration): boolean {
+  const lineHeight = Number.parseFloat(style.lineHeight);
+  if (el.children.length > 0 || !Number.isFinite(lineHeight) || lineHeight <= 0) {
+    return false;
+  }
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const lines = Math.max(1, Math.round(range.getBoundingClientRect().height / lineHeight));
+  const inset =
+    (Number.parseFloat(style.paddingTop) || 0) +
+    (Number.parseFloat(style.paddingBottom) || 0) +
+    (Number.parseFloat(style.borderTopWidth) || 0) +
+    (Number.parseFloat(style.borderBottomWidth) || 0);
+  return Math.abs(lines * lineHeight + inset - rect.height) < 1;
+}
+
+function setsRowHeight(child: Element, rowHeight: number): boolean {
+  const style = getComputedStyle(child);
+  if (style.position === "absolute" || style.position === "fixed" || style.display === "none") {
+    return false;
+  }
+  const rect = child.getBoundingClientRect();
+  const outer =
+    rect.height + (Number.parseFloat(style.marginTop) || 0) + (Number.parseFloat(style.marginBottom) || 0);
+  if (Math.abs(outer - rowHeight) >= 1) {
+    return false;
+  }
+  return !stretchedInRow(child, style) || textFills(child, rect, style) || contentFills(child, rect, style);
 }
 
 function elementTree(
@@ -683,7 +741,7 @@ function elementTree(
   if (style.display === "none" || style.visibility === "hidden") {
     return null;
   }
-  const rect = el.getBoundingClientRect();
+  const rect = elementRect(el, style);
   if (rect.width === 0 && rect.height === 0) {
     return null;
   }
@@ -1363,10 +1421,10 @@ function collectImageUrls(root: Element): string[] {
   return [...urls];
 }
 
-export async function buildPaperEmbed(
+export async function buildPaperTree(
   element: HTMLElement,
-  options: PaperBuildOptions = {}
-): Promise<PaperEmbed> {
+  prefix: string
+): Promise<PaperTree> {
   const urls = collectImageUrls(element);
   const assets = await loadImageAssets(
     urls.map((url) => ({ url, scaleMode: "FILL" }))
@@ -1375,12 +1433,7 @@ export async function buildPaperEmbed(
   for (const [url, asset] of assets) {
     images.set(url, asset.dataUrl);
   }
-  const embedId = randomId();
-  const ctx: WalkContext = {
-    images,
-    counter: { value: 0 },
-    prefix: `temp_${embedId}_`,
-  };
+  const ctx: WalkContext = { images, counter: { value: 0 }, prefix };
   const restore = captureTransforms(element);
   let tree: PaperTree | null;
   try {
@@ -1391,6 +1444,15 @@ export async function buildPaperEmbed(
   if (!tree) {
     throw new Error("Element produced no extractable layout");
   }
+  return tree;
+}
+
+export async function buildPaperEmbed(
+  element: HTMLElement,
+  options: PaperBuildOptions = {}
+): Promise<PaperEmbed> {
+  const embedId = randomId();
+  const tree = await buildPaperTree(element, `temp_${embedId}_`);
   if (options.name) {
     tree.node.label = options.name;
   }

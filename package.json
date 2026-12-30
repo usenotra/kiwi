@@ -1,10 +1,11 @@
 {
   "name": "@usenotra/kiwi",
   "version": "0.2.1",
-  "description": "Copy DOM elements to the clipboard as native Figma and Paper layers. By Notra.",
+  "description": "Copy DOM elements to the clipboard as native Figma, Paper and Wonder layers. By Notra.",
   "keywords": [
     "figma",
     "paper",
+    "wonder",
     "clipboard",
     "html-to-figma",
     "kiwi",
@@ -41,6 +42,10 @@
     "./paper": {
       "types": "./dist/converters/paper.d.ts",
       "default": "./dist/converters/paper.js"
+    },
+    "./wonder": {
+      "types": "./dist/converters/wonder.d.ts",
+      "default": "./dist/converters/wonder.js"
     },
     "./scene-builder": {
       "types": "./dist/builders/scene-builder.d.ts",
