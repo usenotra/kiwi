@@ -1,3 +1,4 @@
+import { SVG_DEFINITIONS } from "../constants/dom-to-scene.js";
 import {
   WONDER_SVG_INHERITED,
   WONDER_SVG_OWN,
@@ -7,7 +8,7 @@ import { inlineSvgUses } from "./svg-use.js";
 
 const LOCAL_URL_RE = /url\(\s*["']?[^"')]*#([^"')]+)["']?\s*\)/g;
 
-function inlineProps(source: Element, target: Element, root: Element): void {
+export function inlineProps(source: Element, target: Element, root: Element): void {
   const style = getComputedStyle(source);
   const parent =
     source !== root && source.parentElement
@@ -63,6 +64,16 @@ export function standaloneSvg(svg: SVGSVGElement, prefix: string): SVGSVGElement
       target.removeAttribute("style");
       prefixReferences(target, ids, prefix);
     });
+    sources.forEach((source, i) => {
+      if (
+        source !== svg &&
+        !source.closest(SVG_DEFINITIONS) &&
+        getComputedStyle(source).display === "none"
+      ) {
+        targets[i]?.remove();
+      }
+    });
+    clone.removeAttribute("transform");
     for (const removed of clone.querySelectorAll(WONDER_SVG_REMOVED)) {
       removed.remove();
     }

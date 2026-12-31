@@ -6,7 +6,7 @@ import type { TextLayoutCache } from "../utils/text-layout.js";
 import type { LayoutItemFields } from "./auto-layout.js";
 import type { ComponentDefinition } from "./components.js";
 import type { ImageAsset } from "./css-paint.js";
-import type { GradientSpec, PaintLayer } from "./css-paint.js";
+import type { GradientSpec, ImageLayer, PaintLayer } from "./css-paint.js";
 import type { RichTextInfo } from "./rich-text.js";
 import type {
   FigmaEffect,
@@ -67,9 +67,11 @@ export interface ElementInfo extends LayoutItemFields {
 
 export interface SvgShape extends SvgStyling {
   subpaths: PathSubpath[];
+  texts?: RichTextInfo[];
   name?: string;
   fill: string | null;
   fillGradient?: GradientSpec;
+  fillImage?: ImageLayer;
   fillOpacity?: number;
   fillRule: "nonzero" | "evenodd";
   stroke: string | null;
@@ -113,7 +115,6 @@ export interface SvgInfo extends SvgStyling, LayoutItemFields {
   background: string;
   color: string;
   shapes: SvgShape[];
-  texts: RichTextInfo[];
   clips: SvgClip[];
   effectGroups: SvgEffectGroup[];
   clipsContent: boolean;

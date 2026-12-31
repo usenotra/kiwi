@@ -1,9 +1,16 @@
 import type { GradientColorStop, GradientSpec } from "../types/css-paint.js";
+import type { RGBA } from "../types/scene.js";
 import type { Affine } from "../types/svg-clip.js";
 import { multiplyAffine, parseSvgTransformAttr } from "./affine.js";
 import { parseColor } from "./css-color.js";
 
 const MAX_HREF_DEPTH = 8;
+
+export function svgElementById(id: string, from: Element): Element | null {
+  const root = from.getRootNode();
+  const scoped = root instanceof DocumentFragment ? root.getElementById(id) : null;
+  return scoped ?? from.ownerDocument.getElementById(id);
+}
 
 function hrefTarget(el: Element): Element | null {
   const href = el.getAttribute("href") ?? el.getAttribute("xlink:href");
@@ -11,12 +18,10 @@ function hrefTarget(el: Element): Element | null {
   if (!id) {
     return null;
   }
-  const root = el.getRootNode();
-  const scoped = root instanceof DocumentFragment ? root.getElementById(id) : null;
-  return scoped ?? el.ownerDocument.getElementById(id);
+  return svgElementById(id, el);
 }
 
-function gradientChain(el: Element): Element[] {
+export function svgPaintChain(el: Element): Element[] {
   const chain: Element[] = [el];
   let current: Element | null = el;
   for (let i = 0; i < MAX_HREF_DEPTH && current; i += 1) {
@@ -112,7 +117,7 @@ export function svgGradientSpec(
   if (tag !== "lineargradient" && tag !== "radialgradient") {
     return null;
   }
-  const chain = gradientChain(gradientEl);
+  const chain = svgPaintChain(gradientEl);
   const stops = gradientStops(chain);
   if (stops.length === 0) {
     return null;
@@ -121,7 +126,7 @@ export function svgGradientSpec(
   let unitSpace: Affine = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
   if (boundingBox) {
     const bbox = shape.getBBox();
-    if (bbox.width <= 0 && bbox.height <= 0) {
+    if (bbox.width <= 0 || bbox.height <= 0) {
       return null;
     }
     unitSpace = {
@@ -184,9 +189,30 @@ export function svgPaintRef(
   if (!id) {
     return null;
   }
-  const root = shape.getRootNode();
-  const scoped = root instanceof DocumentFragment ? root.getElementById(id) : null;
-  return scoped ?? shape.ownerDocument.getElementById(id);
+  return svgElementById(id, shape);
+}
+
+export function flatGradientColor(spec: GradientSpec): RGBA | null {
+  const { geometry, stops } = spec;
+  const last = stops.at(-1);
+  const flat =
+    stops.length === 1 ||
+    (geometry.kind === "linear"
+      ? geometry.start.x === geometry.end.x && geometry.start.y === geometry.end.y
+      : geometry.rx <= 0);
+  return flat && last ? last.color : null;
+}
+
+export function needsRasterGradient(gradientEl: Element): boolean {
+  const chain = svgPaintChain(gradientEl);
+  const spread = chainAttr(chain, "spreadMethod")?.trim();
+  if (spread === "reflect" || spread === "repeat") {
+    return true;
+  }
+  return (["x", "y"] as const).some((axis) => {
+    const focal = chainAttr(chain, `f${axis}`);
+    return focal !== null && focal.trim() !== (chainAttr(chain, `c${axis}`) ?? "50%").trim();
+  });
 }
 
 export function svgPaintFallback(value: string): string | null {

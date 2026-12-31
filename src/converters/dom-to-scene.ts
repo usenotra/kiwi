@@ -20,6 +20,7 @@ import {
 } from "../constants/components.js";
 import { OBJECT_FIT_SCALE_MODE } from "../constants/css-paint.js";
 import { CLIP_MASK_SHAPE, IDENTITY_AFFINE } from "../constants/svg-clip.js";
+import { SVG_TEXT_SKIPPED_CONTAINERS } from "../constants/svg-text.js";
 import { loadTextFont, parseFontSources } from "../fonts/loader.js";
 import type { GradientSpec, ImageLayer, PaintBox } from "../types/css-paint.js";
 import type {
@@ -34,7 +35,6 @@ import type {
   SvgInfo,
   SvgShape,
 } from "../types/dom-to-scene.js";
-import type { RichTextInfo } from "../types/rich-text.js";
 import type {
   FrameAutoLayout,
   Guid,
@@ -43,7 +43,7 @@ import type {
   StackChildOptions,
   Transform,
 } from "../types/scene.js";
-import type { Affine } from "../types/svg-clip.js";
+import type { StyleGetter } from "../types/svg-clip.js";
 import type { PathPoint, PathSubpath } from "../types/svg-path.js";
 import type { VectorSegment } from "../types/vector-network.js";
 import { mapSubpath } from "../utils/svg-path.js";
@@ -60,6 +60,7 @@ import {
   backgroundBlurEffect,
   cssBackgroundLayers,
   gradientPaint,
+  imagePaint,
   layerPaint,
   parseBoxShadow,
 } from "../utils/css-paint.js";
@@ -69,11 +70,8 @@ import { contentHost } from "../utils/form-fields.js";
 import { outlineOf } from "../utils/outline.js";
 import { loadImageAssets } from "../utils/image-asset.js";
 import { isCollapsedPseudo } from "../utils/pseudo-elements.js";
-import {
-  svgGradientSpec,
-  svgPaintFallback,
-  svgPaintRef,
-} from "../utils/svg-gradient.js";
+import { resolveSvgPaint } from "../utils/svg-paint.js";
+import { strokeScales } from "../utils/svg-stroke.js";
 import {
   buildInlineRun,
   buildSvgText,
@@ -107,32 +105,25 @@ export type { BuildSceneFromElementOptions } from "../types/dom-to-scene.js";
 const SVG_DASH_SEPARATOR_RE = /[\s,]+/;
 const SVG_DASH_LENGTH_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?(?:px)?$/i;
 
-function resolveSvgPaint(
-  value: string,
-  shape: SVGGraphicsElement,
-  ctm: Affine
-): { color: string | null; gradient?: GradientSpec } {
-  const paint = value.trim();
-  if (!paint || paint === "none") {
-    return { color: null };
-  }
-  const ref = svgPaintRef(paint, shape);
-  if (ref) {
-    const gradient = svgGradientSpec(ref, shape, ctm);
-    if (gradient) {
-      return { color: null, gradient };
-    }
-    return { color: svgPaintFallback(paint) };
-  }
-  if (paint.startsWith("url(")) {
-    return { color: svgPaintFallback(paint) };
-  }
-  return { color: paint };
-}
-
 function opacityValue(value: string): number | undefined {
   const parsed = Number.parseFloat(value);
   return Number.isFinite(parsed) && parsed < 1 ? Math.max(0, parsed) : undefined;
+}
+
+function isRendered(
+  el: Element,
+  svg: SVGSVGElement,
+  getStyle: StyleGetter
+): boolean {
+  for (let node: Element | null = el; node; node = node.parentElement) {
+    if (getStyle(node).display === "none") {
+      return false;
+    }
+    if (node === svg) {
+      break;
+    }
+  }
+  return true;
 }
 
 function svgTitle(el: Element): string | null {
@@ -527,12 +518,64 @@ function extractLayout(node: Node): LayoutNode | null {
     const resolvedClips = new Map<string, SvgClip>();
     const effectGroupIds = new Map<Element, string>();
     const effectGroups: SvgEffectGroup[] = [];
-    const geomEls = svg.querySelectorAll(SVG_GEOMETRY_SELECTOR);
+    const layerContext = (el: SVGGraphicsElement) => {
+      const clipRefs = svgClipRefs(el, svg, getStyle);
+      const clipChain = clipRefs.flatMap(({ id, ref }) => {
+        const source = clipSources.get(id);
+        const key =
+          source && resolveClip(source, ref, svg, clipRoot, resolvedClips);
+        return key ? [key] : [];
+      });
+      const { group, ...styling } = svgShapeStyling(el, svg, getStyle);
+      let effectGroup: string | null = null;
+      if (group) {
+        const { ancestor, ...groupStyling } = group;
+        effectGroup =
+          effectGroupIds.get(ancestor) ??
+          `effect-group-${effectGroupIds.size + 1}`;
+        if (!effectGroupIds.has(ancestor)) {
+          effectGroupIds.set(ancestor, effectGroup);
+          effectGroups.push({ id: effectGroup, ...groupStyling });
+        }
+      }
+      const filterOutside =
+        group !== null &&
+        clipRefs.every(({ ref }) => group.ancestor.contains(ref));
+      return { styling, clipChain, effectGroup, filterOutside };
+    };
+    const geomEls = svg.querySelectorAll(`${SVG_GEOMETRY_SELECTOR}, text`);
     for (const geomEl of geomEls) {
       if (!(geomEl instanceof SVGGraphicsElement)) {
         continue;
       }
       if (geomEl.closest("defs, symbol, clipPath, mask, filter")) {
+        continue;
+      }
+      if (geomEl instanceof SVGTextContentElement) {
+        if (
+          geomEl.closest(SVG_TEXT_SKIPPED_CONTAINERS) ||
+          !isRendered(geomEl, svg, getStyle)
+        ) {
+          continue;
+        }
+        const texts = buildSvgText(geomEl, (text, fontSize, fontWeight) =>
+          textLayerName(text, fontSize, fontWeight, "svg")
+        );
+        if (texts.length > 0) {
+          const { styling, ...context } = layerContext(geomEl);
+          shapes.push({
+            ...CLIP_MASK_SHAPE,
+            ...context,
+            fill: null,
+            texts: texts.map((text) => ({ ...text, ...styling })),
+          });
+        }
+        continue;
+      }
+      if (
+        !isRendered(geomEl, svg, getStyle) ||
+        getStyle(geomEl).visibility !== "visible"
+      ) {
         continue;
       }
       const ctm = geomEl.getScreenCTM();
@@ -555,11 +598,26 @@ function extractLayout(node: Node): LayoutNode | null {
         e: ctm.e,
         f: ctm.f,
       };
-      const fillPaint = resolveSvgPaint(geomStyle.fill, geomEl, ctmAffine);
-      const strokePaint = resolveSvgPaint(geomStyle.stroke, geomEl, ctmAffine);
+      const transformed: PathSubpath[] = subpaths.map((sub) =>
+        mapSubpath(sub, (p) => ({
+          x: ctm.a * p.x + ctm.c * p.y + ctm.e,
+          y: ctm.b * p.x + ctm.d * p.y + ctm.f,
+        }))
+      );
+      const fillPaint = resolveSvgPaint(
+        geomStyle.fill,
+        geomEl,
+        ctmAffine,
+        subpathBounds(transformed)
+      );
+      const strokeWidth = parsePx(geomStyle.getPropertyValue("stroke-width"));
+      const strokePaint =
+        strokeWidth > 0
+          ? resolveSvgPaint(geomStyle.stroke, geomEl, ctmAffine)
+          : { color: null };
       const fill = fillPaint.color;
       const stroke = strokePaint.color;
-      if (!(fill || fillPaint.gradient || stroke || strokePaint.gradient)) {
+      if (!(fill || fillPaint.gradient || fillPaint.image || stroke || strokePaint.gradient)) {
         continue;
       }
       const strokeDasharray = parseSvgDasharray(
@@ -569,44 +627,19 @@ function extractLayout(node: Node): LayoutNode | null {
         geomStyle.getPropertyValue("fill-rule").trim() === "evenodd"
           ? "evenodd"
           : "nonzero";
-      const transformed: PathSubpath[] = subpaths.map((sub) =>
-        mapSubpath(sub, (p) => ({
-          x: ctm.a * p.x + ctm.c * p.y + ctm.e,
-          y: ctm.b * p.x + ctm.d * p.y + ctm.f,
-        }))
-      );
-      const strokeScale = Math.hypot(ctm.a, ctm.b) || 1;
-      const clipRefs = svgClipRefs(geomEl, svg, getStyle);
-      const clipChain = clipRefs.flatMap(({ id, ref }) => {
-        const source = clipSources.get(id);
-        const key =
-          source && resolveClip(source, ref, svg, clipRoot, resolvedClips);
-        return key ? [key] : [];
-      });
-      const { group, ...styling } = svgShapeStyling(geomEl, svg, getStyle);
-      let effectGroup: string | null = null;
-      if (group) {
-        const { ancestor, ...groupStyling } = group;
-        effectGroup =
-          effectGroupIds.get(ancestor) ??
-          `effect-group-${effectGroupIds.size + 1}`;
-        if (!effectGroupIds.has(ancestor)) {
-          effectGroupIds.set(ancestor, effectGroup);
-          effectGroups.push({ id: effectGroup, ...groupStyling });
-        }
-      }
-      const filterOutside =
-        group !== null &&
-        clipRefs.every(({ ref }) => group.ancestor.contains(ref));
+      const { styling, ...context } = layerContext(geomEl);
       const nonScaling =
         geomStyle.getPropertyValue("vector-effect").trim() ===
         "non-scaling-stroke";
-      const widthScale = nonScaling ? 1 : strokeScale;
+      const scales = nonScaling
+        ? { width: 1, length: 1 }
+        : strokeScales(subpaths, ctmAffine);
       shapes.push({
         subpaths: transformed,
         name: svgShapeName(geomEl),
         fill,
         fillGradient: fillPaint.gradient,
+        fillImage: fillPaint.image,
         fillOpacity: opacityValue(geomStyle.getPropertyValue("fill-opacity")),
         fillRule,
         stroke,
@@ -620,29 +653,11 @@ function extractLayout(node: Node): LayoutNode | null {
         strokeLineCap: geomStyle.getPropertyValue("stroke-linecap"),
         strokeLineJoin: geomStyle.getPropertyValue("stroke-linejoin"),
         strokeDasharray:
-          strokeDasharray?.map((dash) => dash * widthScale) ?? null,
-        strokeWidth:
-          parsePx(geomStyle.getPropertyValue("stroke-width")) * widthScale,
-        clipChain,
-        effectGroup,
-        filterOutside,
+          strokeDasharray?.map((dash) => dash * scales.length) ?? null,
+        strokeWidth: strokeWidth * scales.width,
+        ...context,
         ...styling,
       });
-    }
-    const texts: RichTextInfo[] = [];
-    for (const textEl of svg.querySelectorAll("text")) {
-      if (
-        !(textEl instanceof SVGTextContentElement) ||
-        textEl.closest("defs, symbol, clipPath, mask, pattern, marker")
-      ) {
-        continue;
-      }
-      const info = buildSvgText(textEl, (text, fontSize, fontWeight) =>
-        textLayerName(text, fontSize, fontWeight, "svg")
-      );
-      if (info) {
-        texts.push(info);
-      }
     }
     restoreMarkers();
     restoreUses();
@@ -654,12 +669,11 @@ function extractLayout(node: Node): LayoutNode | null {
         svgTitle(svg) ??
         leadingCommentName(svg) ??
         "Icon",
-      texts,
       x: rect.left,
       y: rect.top,
       width: rect.width,
       height: rect.height,
-      transform: transformAt(rect.left, rect.top),
+      transform: elementTransform(svg, rect),
       background: style.backgroundColor,
       color: fallbackColor,
       shapes,
@@ -858,7 +872,6 @@ function borderTriangle(
     background: "transparent",
     color: "",
     shapes,
-    texts: [],
     clips: [],
     effectGroups: [],
     clipsContent: false,
@@ -944,8 +957,7 @@ function emitSvg(
   const frameGuid = sb.addFrame({
     parent,
     name: svgNode.name,
-    x: svgNode.x - parentX,
-    y: svgNode.y - parentY,
+    transform: relativeTransform(svgNode.transform, parentX, parentY),
     width: svgNode.width,
     height: svgNode.height,
     fill,
@@ -995,7 +1007,7 @@ function emitSvg(
       });
       if (!isRect) {
         emitSvgSubpaths(
-          sb,
+          ctx,
           {
             ...CLIP_MASK_SHAPE,
             fillRule: clip.fillRule,
@@ -1014,6 +1026,7 @@ function emitSvg(
     return container;
   };
 
+  const vectorCount = svgNode.shapes.filter((shape) => !shape.texts).length;
   let shapeNumber = 0;
   for (const run of svgShapeRuns(svgNode.shapes)) {
     const [first] = run;
@@ -1057,10 +1070,25 @@ function emitSvg(
           })
         : container.guid;
     for (const shape of run) {
+      if (shape.texts) {
+        for (const text of shape.texts) {
+          emitRichText(
+            sb,
+            ctx.textLayout,
+            ctx.font,
+            text,
+            shapeParent,
+            container.x,
+            container.y,
+            ctx.faces
+          );
+        }
+        continue;
+      }
       shapeNumber += 1;
-      const suffix = svgNode.shapes.length > 1 ? ` ${shapeNumber}` : "";
+      const suffix = vectorCount > 1 ? ` ${shapeNumber}` : "";
       emitSvgSubpaths(
-        sb,
+        ctx,
         shape,
         shape.subpaths,
         shapeParent,
@@ -1069,18 +1097,6 @@ function emitSvg(
         shape.name ?? `${svgNode.name} Shape${suffix}`
       );
     }
-  }
-  for (const text of svgNode.texts) {
-    emitRichText(
-      sb,
-      ctx.textLayout,
-      ctx.font,
-      text,
-      frameGuid,
-      svgNode.x,
-      svgNode.y,
-      ctx.faces
-    );
   }
 }
 
@@ -1102,7 +1118,7 @@ function shapePaint(
 }
 
 function emitSvgSubpaths(
-  sb: SceneBuilder,
+  { sb, images }: EmitContext,
   shape: SvgShape,
   subpaths: PathSubpath[],
   parent: Guid,
@@ -1122,7 +1138,7 @@ function emitSvgSubpaths(
   const vertices: Array<{ x: number; y: number }> = [];
   const segments: VectorSegment[] = [];
   const loops: Array<{ segmentIndices: number[] }> = [];
-  const hasFill = Boolean(shape.fill || shape.fillGradient);
+  const hasFill = Boolean(shape.fill || shape.fillGradient || shape.fillImage);
 
   for (const sub of subpaths) {
     const anchors = sub.points.filter((p) => !p.interp);
@@ -1175,10 +1191,14 @@ function emitSvgSubpaths(
   }
 
   const box = { x: minX, y: minY, width, height };
-  const fill =
-    loops.length > 0
-      ? shapePaint(shape.fill, shape.fillGradient, shape.fillOpacity, box)
-      : null;
+  const image = shape.fillImage && images.get(shape.fillImage.url);
+  let fill: Paint | null = null;
+  if (loops.length > 0 && image) {
+    sb.addImage(image.hashHex, image.dataUrl);
+    fill = imagePaint(image, "STRETCH", shape.fillOpacity);
+  } else if (loops.length > 0) {
+    fill = shapePaint(shape.fill, shape.fillGradient, shape.fillOpacity, box);
+  }
   const stroke = shapePaint(
     shape.stroke,
     shape.strokeGradient,
@@ -1631,6 +1651,9 @@ function collectImageLayers(node: LayoutNode, out: ImageLayer[]): ImageLayer[] {
     for (const child of node.children) {
       collectImageLayers(child, out);
     }
+  }
+  if (node.kind === "svg") {
+    out.push(...node.shapes.flatMap((shape) => shape.fillImage ?? []));
   }
   return out;
 }

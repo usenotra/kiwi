@@ -57,6 +57,7 @@ export interface ClipSource {
   kind: "clip" | "mask";
   container: Element;
   children: ClipChildSource[];
+  boundingBox: boolean;
 }
 
 export interface ShapeAncestorGroup extends SvgStyling {

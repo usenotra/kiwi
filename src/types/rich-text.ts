@@ -1,5 +1,6 @@
 import type { LayoutItemFields } from "./auto-layout.js";
-import type { RGBA } from "./scene.js";
+import type { GradientSpec } from "./css-paint.js";
+import type { FigmaEffect, RGBA, TextStroke, Transform } from "./scene.js";
 
 export interface RichTextStyle {
   fontFamily: string;
@@ -7,6 +8,7 @@ export interface RichTextStyle {
   italic: boolean;
   fontSize: number;
   color: RGBA;
+  gradient?: GradientSpec;
   decoration: string;
   textCase: string;
   ascent: number;
@@ -44,4 +46,9 @@ export interface RichTextInfo extends LayoutItemFields {
   align: string;
   autoResize: string;
   truncation?: TextTruncation;
+  transform?: Transform;
+  opacity?: number;
+  blendMode?: string;
+  effects?: FigmaEffect[];
+  stroke?: TextStroke;
 }

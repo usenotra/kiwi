@@ -11,6 +11,8 @@ import {
   PAPER_SVG_PRESENTATION_DEFAULTS,
   PAPER_SVG_SHAPES,
   PAPER_SVG_SKIPPED_TAGS,
+  PAPER_SVG_TEXT_PRESENTATION,
+  PAPER_SVG_TEXT_TAGS,
   PAPER_TAG_LABELS,
   PAPER_TEXT_ALIGN,
   PAPER_TEXT_TRANSFORM,
@@ -63,7 +65,7 @@ import {
   transformCss,
 } from "../utils/paper-css.js";
 import { isCollapsedPseudo } from "../utils/pseudo-elements.js";
-import { standaloneSvg } from "../utils/svg-markup.js";
+import { inlineProps, standaloneSvg } from "../utils/svg-markup.js";
 import { inlineSvgUses } from "../utils/svg-use.js";
 import {
   cleanLayerName,
@@ -397,9 +399,16 @@ function svgRef(value: string, svg: SvgWalk): string {
   return value.replace(/url\(\s*["']?#([^"')]+)["']?\s*\)/g, (_m, id: string) => `url(#${svg.ids.get(id) ?? id})`);
 }
 
-function svgDefNode(el: Element, svg: SvgWalk): PaperSvgDefNode {
+function svgDefNode(el: Element, svg: SvgWalk, root: Element = el): PaperSvgDefNode {
   const attributes: Record<string, string> = {};
+  const resolved = document.createElementNS(SVG_NS, el.tagName);
   for (const attr of Array.from(el.attributes)) {
+    if (attr.name !== "class" && attr.name !== "style") {
+      resolved.setAttribute(attr.name, attr.value);
+    }
+  }
+  inlineProps(el, resolved, root);
+  for (const attr of Array.from(resolved.attributes)) {
     const name = attr.name === "xlink:href" ? "href" : attr.name;
     if (name === "id") {
       attributes.id = svg.ids.get(attr.value) ?? attr.value;
@@ -415,7 +424,7 @@ function svgDefNode(el: Element, svg: SvgWalk): PaperSvgDefNode {
     value: "",
     parent: null,
     attributes,
-    children: flatChildren(el).map((child) => svgDefNode(child, svg)),
+    children: flatChildren(el).map((child) => svgDefNode(child, svg, root)),
   };
 }
 
@@ -478,15 +487,42 @@ function svgStroke(computed: CSSStyleDeclaration, svg: SvgWalk, attrs: Record<st
   return entry;
 }
 
-function svgPaint(el: Element, svg: SvgWalk): { meta: PaperStyleMeta; attrs: Record<string, string> } {
+function svgTextRun(el: Element, value: string, ctx: WalkContext, svg: SvgWalk): PaperTree {
+  const paint = svgPaint(el, svg);
+  return {
+    node: {
+      id: nextId(ctx),
+      label: cleanLayerName(value) ?? "Text",
+      component: "SVGVisualElement",
+      styles: {},
+      "~": false,
+      tag: "tspan",
+      props: paint.props,
+      styleMeta: paint.meta,
+      textValue: value,
+    },
+    children: [],
+    css: {},
+    svgAttrs: paint.attrs,
+  };
+}
+
+function svgPaint(
+  el: Element,
+  svg: SvgWalk
+): { meta: PaperStyleMeta; attrs: Record<string, string>; props: Record<string, string> } {
   const meta: PaperStyleMeta = {};
   const attrs: Record<string, string> = {};
+  const extra: Record<string, string> = {};
   const computed = getComputedStyle(el);
   const fill = computed.fill.trim();
   if (fill.startsWith("url(")) {
     const value = svgRef(fill, svg);
     meta.svgFill = { type: "generic", value };
     attrs.fill = value;
+    if (Number.parseFloat(computed.fillOpacity) < 1) {
+      extra.fillOpacity = computed.fillOpacity;
+    }
   } else {
     const rgba = fill === "none" ? null : parseColor(fill);
     const color = rgba ? withAlpha(rgba, Number.parseFloat(computed.fillOpacity)) : null;
@@ -501,8 +537,11 @@ function svgPaint(el: Element, svg: SvgWalk): { meta: PaperStyleMeta; attrs: Rec
   const stroke = svgStroke(computed, svg, attrs);
   if (stroke) {
     meta.svgStroke = stroke;
+    if (stroke.type === "generic" && Number.parseFloat(computed.strokeOpacity) < 1) {
+      extra.strokeOpacity = computed.strokeOpacity;
+    }
   }
-  return { meta, attrs };
+  return { meta, attrs, props: extra };
 }
 
 function svgElementTree(el: Element, ctx: WalkContext, svg: SvgWalk): PaperTree | null {
@@ -514,6 +553,14 @@ function svgElementTree(el: Element, ctx: WalkContext, svg: SvgWalk): PaperTree 
     svg.defs.push(svgDefNode(el, svg));
     return null;
   }
+  const computed = getComputedStyle(el);
+  if (
+    computed.display === "none" ||
+    (computed.visibility !== "visible" && el.childElementCount === 0)
+  ) {
+    return null;
+  }
+  const isText = PAPER_SVG_TEXT_TAGS.has(tag);
   const props: Record<string, string> = {};
   for (const attr of Array.from(el.attributes)) {
     if (attr.name === "style" || attr.name === "class" || PAPER_SVG_PAINT_ATTRS.has(attr.name)) {
@@ -528,7 +575,13 @@ function svgElementTree(el: Element, ctx: WalkContext, svg: SvgWalk): PaperTree 
       props[name] = svgRef(attr.value, svg);
     }
   }
-  const computed = getComputedStyle(el);
+  const inherited = tag !== "text" && el.parentElement ? getComputedStyle(el.parentElement) : null;
+  for (const [cssName, propName] of isText ? PAPER_SVG_TEXT_PRESENTATION : []) {
+    const value = computed.getPropertyValue(cssName).trim();
+    if (value && !el.hasAttribute(cssName) && value !== inherited?.getPropertyValue(cssName).trim()) {
+      props[propName] = value;
+    }
+  }
   for (const [cssName, propName] of PAPER_SVG_PRESENTATION) {
     if (PAPER_SVG_PAINT_ATTRS.has(cssName) || el.hasAttribute(cssName)) {
       continue;
@@ -540,17 +593,24 @@ function svgElementTree(el: Element, ctx: WalkContext, svg: SvgWalk): PaperTree 
   }
   const children: PaperTree[] = [];
   let textContent = "";
+  const mixed = isText && Array.from(el.children).some((child) => !PAPER_SVG_SKIPPED_TAGS.has(child.localName));
   for (const child of Array.from(el.childNodes)) {
     if (child instanceof Element) {
       const sub = svgElementTree(child, ctx, svg);
       if (sub) {
         children.push(sub);
       }
+    } else if (mixed && child.nodeType === Node.TEXT_NODE) {
+      const value = (child.nodeValue ?? "").replace(/\s+/g, " ");
+      if (value && computed.visibility === "visible") {
+        children.push(svgTextRun(el, value, ctx, svg));
+      }
     } else if (child.nodeType === Node.TEXT_NODE) {
       textContent += child.nodeValue ?? "";
     }
   }
-  const text = children.length === 0 ? textContent.trim() : "";
+  const content = tag === "text" ? textContent.trim() : textContent.replace(/\s+/g, " ");
+  const text = children.length === 0 && content.trim() ? content : "";
   const title = el.querySelector(":scope > title")?.textContent;
   const node: PaperNode = {
     id: nextId(ctx),
@@ -571,6 +631,7 @@ function svgElementTree(el: Element, ctx: WalkContext, svg: SvgWalk): PaperTree 
   const tree: PaperTree = { node, children, css: {} };
   if (PAPER_SVG_SHAPES.has(tag)) {
     const paint = svgPaint(el, svg);
+    Object.assign(props, paint.props);
     if (Object.keys(paint.meta).length > 0) {
       node.styleMeta = paint.meta;
     }
@@ -595,7 +656,7 @@ function svgTree(
   }
   const props: Record<string, string> = {};
   for (const attr of Array.from(svg.attributes)) {
-    if (attr.name === "style" || attr.name === "class" || attr.name === "xmlns" || PAPER_SVG_PAINT_ATTRS.has(attr.name)) {
+    if (attr.name === "style" || attr.name === "class" || attr.name === "xmlns" || attr.name === "transform" || PAPER_SVG_PAINT_ATTRS.has(attr.name)) {
       continue;
     }
     props[svgAttrName(attr.name)] = attr.value;
