@@ -133,6 +133,19 @@ export const PAPER_SVG_PRESENTATION = [
   ["opacity", "opacity"],
 ] as const;
 
+export const PAPER_SVG_TEXT_TAGS = new Set(["text", "tspan", "textPath"]);
+
+export const PAPER_SVG_TEXT_PRESENTATION = [
+  ["font-family", "fontFamily"],
+  ["font-size", "fontSize"],
+  ["font-weight", "fontWeight"],
+  ["font-style", "fontStyle"],
+  ["letter-spacing", "letterSpacing"],
+  ["text-anchor", "textAnchor"],
+  ["dominant-baseline", "dominantBaseline"],
+  ["paint-order", "paintOrder"],
+] as const;
+
 export const PAPER_SVG_SKIPPED_TAGS = new Set(["title", "desc", "metadata", "script", "style"]);
 
 export const PAPER_TEXT_ALIGN: Record<string, string> = {

@@ -99,6 +99,32 @@ async function fetchBlob(
   return null;
 }
 
+async function svgMarkupBlob(markup: string, embeds: string[]): Promise<Blob> {
+  const doc = new DOMParser().parseFromString(markup, "image/svg+xml");
+  const images = Array.from(doc.querySelectorAll("image, feImage"));
+  await Promise.all(
+    embeds.map(async (url) => {
+      const blob = await fetchBlob(url);
+      const data = blob
+        ? `data:${blob.type};base64,${toBase64(new Uint8Array(await blob.arrayBuffer()))}`
+        : null;
+      for (const image of images) {
+        if (image.getAttribute("href") !== url) {
+          continue;
+        }
+        if (data) {
+          image.setAttribute("href", data);
+        } else {
+          image.remove();
+        }
+      }
+    })
+  );
+  return new Blob([new XMLSerializer().serializeToString(doc)], {
+    type: "image/svg+xml",
+  });
+}
+
 async function blobSize(blob: Blob): Promise<{ width: number; height: number }> {
   const bitmap = await createImageBitmap(blob);
   const size = { width: bitmap.width, height: bitmap.height };
@@ -109,7 +135,9 @@ async function blobSize(blob: Blob): Promise<{ width: number; height: number }> 
 export async function loadImageAsset(
   layer: ImageLayer
 ): Promise<ImageAsset | null> {
-  const fetched = await fetchBlob(layer.url, layer.element);
+  const fetched = layer.markup
+    ? await svgMarkupBlob(layer.markup, layer.embeds ?? [])
+    : await fetchBlob(layer.url, layer.element);
   if (!fetched) {
     return null;
   }

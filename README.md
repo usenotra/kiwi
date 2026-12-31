@@ -77,6 +77,8 @@ Every target reads what the browser draws, not only the elements in the DOM:
 - `::before` and `::after` become layers of their own, or join the text they sit in. Pseudo-elements that use CSS counters are skipped.
 - Inputs, textareas and selects keep their value or placeholder. Passwords are copied as dots. Native checkboxes and radio buttons are redrawn as vectors.
 - `<use>` icons are resolved, including symbols defined elsewhere on the page.
+- SVG text stays editable, including styled and positioned `<tspan>`s, rotated labels and text on a path. Figma gets one text layer per line, or per letter where letters are turned individually.
+- SVG gradients become Figma gradients. Patterns, repeating gradients and off-center focal points become image fills in Figma. A pattern on a stroke becomes a solid color there.
 - Open shadow roots and slots are read like any other element. Closed shadow roots can't be.
 - `text-overflow: ellipsis` and `line-clamp` keep their ellipsis. Figma gets the full text with truncation turned on, and so does Paper for single lines. Everywhere else the text is shortened to what is visible.
 - `outline`, `text-shadow` and collapsed table borders match the browser. A 50% radius becomes an ellipse in Figma.

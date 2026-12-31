@@ -4,6 +4,8 @@ export type { PathSubpath } from "../types/svg-path.js";
 
 const CMD_RE = /([MmLlHhVvCcSsQqTtAaZz])([^MmLlHhVvCcSsQqTtAaZz]*)/g;
 const NUM_RE = /-?\d*\.?\d+(?:[eE][+-]?\d+)?/g;
+const NEXT_NUM_RE = /[\s,+]*(-?\d*\.?\d+(?:[eE][+-]?\d+)?)\.?(?!\d)/y;
+const FLAG_RE = /[\s,]*([01])/y;
 
 function parseNumbers(s: string): number[] {
   const out: number[] = [];
@@ -13,6 +15,22 @@ function parseNumbers(s: string): number[] {
     m = NUM_RE.exec(s);
   }
   NUM_RE.lastIndex = 0;
+  return out;
+}
+
+function parseArcNumbers(s: string): number[] {
+  const out: number[] = [];
+  let index = 0;
+  while (index < s.length) {
+    const re = out.length % 7 === 3 || out.length % 7 === 4 ? FLAG_RE : NEXT_NUM_RE;
+    re.lastIndex = index;
+    const match = re.exec(s);
+    if (!match?.[1]) {
+      break;
+    }
+    out.push(Number.parseFloat(match[1]));
+    index = re.lastIndex;
+  }
   return out;
 }
 
@@ -169,7 +187,7 @@ export function parseSvgPath(d: string): PathSubpath[] {
 
   const ensureSubpath = (): PathSubpath => {
     if (!current) {
-      current = { points: [], closed: false };
+      current = { points: [{ x: cx, y: cy }], closed: false };
       subpaths.push(current);
     }
     return current;
@@ -192,8 +210,8 @@ export function parseSvgPath(d: string): PathSubpath[] {
       m = CMD_RE.exec(d);
       continue;
     }
-    const args = parseNumbers(m[2] ?? "");
     const lower = cmd.toLowerCase();
+    const args = (lower === "a" ? parseArcNumbers : parseNumbers)(m[2] ?? "");
     const isRel = cmd !== cmd.toUpperCase();
 
     if (lower === "m") {

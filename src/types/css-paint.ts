@@ -21,6 +21,8 @@ export interface ImageLayer {
   url: string;
   scaleMode: string;
   element?: HTMLImageElement;
+  markup?: string;
+  embeds?: string[];
 }
 
 export type PaintLayer =

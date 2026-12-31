@@ -191,6 +191,12 @@ export interface AddEllipseOptions extends NodeExtras {
   dashPattern?: number[];
 }
 
+export interface TextStroke {
+  color: RGBA;
+  width: number;
+  align: "CENTER" | "OUTSIDE";
+}
+
 export interface AddTextOptions {
   stackChild?: StackChildOptions;
   parent: Guid;
@@ -207,6 +213,10 @@ export interface AddTextOptions {
   lineHeight?: number;
   letterSpacing?: number;
   color?: RGBA;
+  fill?: Paint;
+  stroke?: TextStroke;
+  opacity?: number;
+  blendMode?: string;
   alignHorizontal?: string;
   alignVertical?: string;
   autoResize?: string;

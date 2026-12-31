@@ -52,6 +52,9 @@ function captureTransforms(elements: Element[]): () => void {
     if (!(el instanceof HTMLElement || el instanceof SVGSVGElement)) {
       continue;
     }
+    if (el instanceof SVGSVGElement && el.ownerSVGElement) {
+      continue;
+    }
     const style = getComputedStyle(el);
     const has = TRANSFORM_PROPERTIES.some((name) => {
       const value = style.getPropertyValue(name).trim();
@@ -87,6 +90,7 @@ function captureTransforms(elements: Element[]): () => void {
         }
       }
       if (unstyled) {
+        el.setAttribute("style", "");
         el.removeAttribute("style");
       }
     });

@@ -16,7 +16,8 @@ import type {
 } from "../types/svg-clip.js";
 import type { PathSubpath } from "../types/svg-path.js";
 import { mapSubpath } from "./svg-path.js";
-import { applyAffine, multiplyAffine, svgTransformBetween } from "./affine.js";
+import { applyAffine, invertAffine,
+  multiplyAffine, svgTransformBetween } from "./affine.js";
 import { parseColor } from "./css-color.js";
 import { parseCssLength, parseOpacityValue, parseUrlRef } from "./css-value.js";
 import {
@@ -184,11 +185,7 @@ export function collectSvgClipSources(
     const id = container.getAttribute("id");
     const kind = container.tagName.toLowerCase() === "mask" ? "mask" : "clip";
     const unitsAttr = kind === "mask" ? "maskContentUnits" : "clipPathUnits";
-    if (
-      !id ||
-      sources.has(id) ||
-      container.getAttribute(unitsAttr)?.trim() === "objectBoundingBox"
-    ) {
+    if (!id || sources.has(id)) {
       continue;
     }
     const children: ClipChildSource[] = [];
@@ -221,7 +218,14 @@ export function collectSvgClipSources(
       });
     }
     if (children.length > 0) {
-      sources.set(id, { id, kind, container, children });
+      sources.set(id, {
+        id,
+        kind,
+        container,
+        children,
+        boundingBox:
+          container.getAttribute(unitsAttr)?.trim() === "objectBoundingBox",
+      });
     }
   }
   return sources;
@@ -269,6 +273,25 @@ function maskSubpaths(
   return [...lit, ...convexContours(cuts)];
 }
 
+function clipRefMatrix(
+  source: ClipSource,
+  ref: Element,
+  svg: SVGSVGElement,
+  root: Affine
+): Affine {
+  const fromScreen = invertAffine(root);
+  const ctm = ref instanceof SVGGraphicsElement ? ref.getScreenCTM() : null;
+  const matrix =
+    fromScreen && ctm
+      ? multiplyAffine(fromScreen, ctm)
+      : svgTransformBetween(ref, svg, false);
+  if (!(source.boundingBox && ref instanceof SVGGraphicsElement)) {
+    return matrix;
+  }
+  const { x, y, width, height } = ref.getBBox();
+  return multiplyAffine(matrix, { a: width, b: 0, c: 0, d: height, e: x, f: y });
+}
+
 export function resolveClip(
   source: ClipSource,
   ref: Element,
@@ -276,7 +299,7 @@ export function resolveClip(
   root: Affine,
   resolved: Map<string, SvgClip>
 ): string | null {
-  const refMatrix = svgTransformBetween(ref, svg, false);
+  const refMatrix = clipRefMatrix(source, ref, svg, root);
   const key = `${source.id}|${affineFingerprint(refMatrix)}`;
   if (resolved.has(key)) {
     return key;

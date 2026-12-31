@@ -26,6 +26,7 @@ export const WONDER_SVG_INHERITED: Record<string, string> = {
   "font-style": "normal",
   "letter-spacing": "normal",
   "text-anchor": "start",
+  visibility: "visible",
 };
 
 export const WONDER_SVG_OWN: Record<string, string> = {

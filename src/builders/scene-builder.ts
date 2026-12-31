@@ -402,7 +402,9 @@ export class SceneBuilder {
       strokeWeight: 1,
       strokeAlign: "OUTSIDE",
       strokeJoin: "MITER",
-      fillPaints: [solidFill(color[0], color[1], color[2], color[3])],
+      fillPaints: [
+        options.fill ?? solidFill(color[0], color[1], color[2], color[3]),
+      ],
       textData: {
         characters: options.text,
         ...(options.characterStyleIDs && options.styleOverrideTable
@@ -446,13 +448,15 @@ export class SceneBuilder {
       detachOpticalSizeFromFontSize: true,
       stackChildAlignSelf: "AUTO",
     };
-    applyStackChild(node, options.stackChild);
+    applyNodeExtras(node, options);
+    if (options.stroke) {
+      node.strokePaints = [solidFill(...options.stroke.color)];
+      node.strokeWeight = options.stroke.width;
+      node.strokeAlign = options.stroke.align;
+    }
     if (options.maxLines !== undefined) {
       node.textTruncation = "ENDING";
       node.maxLines = options.maxLines;
-    }
-    if (options.effects && options.effects.length > 0) {
-      node.effects = options.effects;
     }
     this.nodes.push(node);
     return guid;

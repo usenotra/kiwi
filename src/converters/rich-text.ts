@@ -31,16 +31,23 @@ import type {
   RichTextStyle,
   TextTruncation,
 } from "../types/rich-text.js";
+import type { GradientSpec, PaintBox } from "../types/css-paint.js";
+import type { Affine } from "../types/svg-clip.js";
+import type { SvgTextChar } from "../types/svg-text.js";
 import type {
   DerivedTextData,
   Guid,
+  Paint,
+  RGBA,
   TextBaseline,
   TextDecorationRun,
   TextGlyph,
+  TextStroke,
   TextStyleOverride,
 } from "../types/scene.js";
+import { applyAffine } from "../utils/affine.js";
 import { parseColor } from "../utils/css-color.js";
-import { parseBoxShadow } from "../utils/css-paint.js";
+import { gradientPaint, parseBoxShadow } from "../utils/css-paint.js";
 import { flatChildNodes, flatParent } from "../utils/flat-tree.js";
 import type { FontFaces } from "../types/font-family.js";
 import {
@@ -48,6 +55,8 @@ import {
   pickAvailableFont,
   pickFontFace,
 } from "../utils/font-family.js";
+import { resolveSvgPaint } from "../utils/svg-paint.js";
+import { splitSvgText, svgTextChars, svgTextFrame } from "../utils/svg-text.js";
 import type { TextLayoutCache } from "../utils/text-layout.js";
 
 const WS_RE = /\s/;
@@ -506,74 +515,158 @@ export function buildInlineRun(
   };
 }
 
-export function buildSvgText(
+function svgTextStyle(
+  owner: Element,
   textEl: SVGTextContentElement,
+  toLocal: Affine
+): { color: RGBA; gradient?: GradientSpec; stroke?: TextStroke } | null {
+  const style = getComputedStyle(owner);
+  const fade = (color: RGBA, property: string): RGBA => {
+    const alpha = Number.parseFloat(style.getPropertyValue(property));
+    return [color[0], color[1], color[2], color[3] * (Number.isFinite(alpha) ? alpha : 1)];
+  };
+  const fill = resolveSvgPaint(style.fill, textEl, toLocal);
+  const fillColor = fill.color ? parseColor(fill.color) : null;
+  const strokePaint = resolveSvgPaint(style.stroke, textEl, toLocal);
+  const strokeRgba =
+    parseColor(strokePaint.color ?? "") ?? strokePaint.gradient?.stops.at(-1)?.color;
+  const width = Number.parseFloat(style.strokeWidth);
+  const strokeWidth = (Number.isFinite(width) ? width : 1) * Math.hypot(toLocal.a, toLocal.b);
+  const behind = style.getPropertyValue("paint-order").trim().startsWith("stroke");
+  const stroke: TextStroke | undefined =
+    strokeRgba && strokeRgba[3] > 0 && strokeWidth > 0
+      ? {
+          color: fade(strokeRgba, "stroke-opacity"),
+          width: behind ? strokeWidth / 2 : strokeWidth,
+          align: behind ? "OUTSIDE" : "CENTER",
+        }
+      : undefined;
+  if (!(fillColor || fill.gradient || stroke)) {
+    return null;
+  }
+  return {
+    color: fade(fillColor ?? [0, 0, 0, fill.gradient ? 1 : 0], "fill-opacity"),
+    gradient: fill.gradient,
+    stroke,
+  };
+}
+
+function buildSvgTextChunk(
+  textEl: SVGTextContentElement,
+  chunk: SvgTextChar[],
+  ctm: Affine,
   nameFor: (text: string, fontSize: number, fontWeight: string) => string
 ): RichTextInfo | null {
-  const ctm = textEl.getScreenCTM();
-  if (!ctm) {
-    return null;
-  }
+  const frame = svgTextFrame(ctm, chunk[0]?.rotation ?? 0);
+  const scale = Math.hypot(frame.toLocal.a, frame.toLocal.b);
   const styles: RichTextStyle[] = [];
-  const keys = new Map<string, number>();
-  const { index } = styleFor(textEl, textEl, styles, keys);
-  const style = styles[index];
-  if (!style) {
-    return null;
-  }
-  const fill = parseColor(getComputedStyle(textEl).fill);
-  if (fill) {
-    style.color = fill;
-  }
-  const content = textEl.textContent ?? "";
-  const count = textEl.getNumberOfChars();
+  const indexes = new Map<Element, number | null>();
+  let stroke: TextStroke | undefined;
+  const styleIndex = (owner: Element): number | null => {
+    const known = indexes.get(owner);
+    if (known !== undefined) {
+      return known;
+    }
+    const paint =
+      getComputedStyle(owner).visibility === "visible"
+        ? svgTextStyle(owner, textEl, frame.toLocal)
+        : null;
+    if (!paint) {
+      indexes.set(owner, null);
+      return null;
+    }
+    const own: RichTextStyle[] = [];
+    styleFor(owner, textEl, own, new Map());
+    const [base] = own;
+    if (!base) {
+      return null;
+    }
+    stroke ??= paint.stroke;
+    styles.push({
+      ...base,
+      color: paint.color,
+      gradient: paint.gradient,
+      fontSize: base.fontSize * scale,
+      ascent: base.ascent * scale,
+      descent: base.descent * scale,
+      lineHeight: (base.ascent + base.descent) * scale,
+      letterSpacing: base.letterSpacing * scale,
+    });
+    indexes.set(owner, styles.length - 1);
+    return styles.length - 1;
+  };
   const chars: RichTextChar[] = [];
-  const scale = Math.hypot(ctm.a, ctm.b) || 1;
-  style.fontSize *= scale;
-  style.ascent *= scale;
-  style.descent *= scale;
-  style.lineHeight *= scale;
-  for (let i = 0; i < count; i += 1) {
-    const raw = content[i] ?? "";
-    const start = textEl.getStartPositionOfChar(i);
-    const end = textEl.getEndPositionOfChar(i);
-    const s = start.matrixTransform(ctm);
-    const e = end.matrixTransform(ctm);
-    const char = WS_RE.test(raw) ? " " : raw;
+  for (const { char, owner, start, end, top } of chunk) {
+    const index = styleIndex(owner);
+    const style = index === null ? undefined : styles[index];
+    if (index === null || !style) {
+      continue;
+    }
+    const from = applyAffine(frame.toLocal, start);
+    const to = applyAffine(frame.toLocal, end);
+    const shift = top === undefined ? 0 : (top - start.y) * scale + style.ascent;
+    const previous = chars.at(-1);
     chars.push({
       char,
-      display: char,
+      display: displayChar(char, style.textCase, !previous || WS_RE.test(previous.char)),
       style: index,
-      left: s.x,
-      right: e.x,
-      baseline: s.y,
+      left: Math.min(from.x, to.x),
+      right: Math.max(from.x, to.x),
+      baseline: from.y + shift,
       newline: false,
     });
   }
   const trimmed = trimEdges(chars);
-  const first = trimmed[0];
-  if (!first) {
+  const [first] = trimmed;
+  const base = first ? styles[first.style] : undefined;
+  if (!(first && base)) {
     return null;
   }
+  const used = trimmed.flatMap((c) => styles[c.style] ?? []);
   const left = Math.min(...trimmed.map((c) => c.left));
   const right = Math.max(...trimmed.map((c) => c.right));
-  const y = first.baseline - style.ascent;
+  const ascent = Math.max(...used.map((style) => style.ascent));
+  const descent = Math.max(...used.map((style) => style.descent));
+  const { a, b, c, d, e, f } = frame.toScreen;
+  const y = first.baseline - ascent;
   return {
     kind: "text",
     name: nameFor(
-      trimmed.map((c) => c.char).join(""),
-      style.fontSize,
-      String(style.fontWeight)
+      trimmed.map((char) => char.char).join(""),
+      base.fontSize,
+      String(base.fontWeight)
     ),
     chars: trimmed,
     styles,
     x: left,
     y,
     width: Math.max(1, right - left),
-    height: style.ascent + style.descent,
+    height: ascent + descent,
+    transform: {
+      m00: a,
+      m01: c,
+      m02: a * left + c * y + e,
+      m10: b,
+      m11: d,
+      m12: b * left + d * y + f,
+    },
+    stroke,
     align: "LEFT",
     autoResize: "WIDTH_AND_HEIGHT",
   };
+}
+
+export function buildSvgText(
+  textEl: SVGTextContentElement,
+  nameFor: (text: string, fontSize: number, fontWeight: string) => string
+): RichTextInfo[] {
+  const ctm = textEl.getScreenCTM();
+  if (!ctm) {
+    return [];
+  }
+  return splitSvgText(svgTextChars(textEl)).flatMap(
+    (chunk) => buildSvgTextChunk(textEl, chunk, ctm, nameFor) ?? []
+  );
 }
 
 function listOrdinal(li: Element): number {
@@ -783,12 +876,20 @@ function sameColor(a: RichTextStyle, b: RichTextStyle): boolean {
   return a.color.every((v, i) => Math.abs(v - (b.color[i] ?? 0)) < 1e-4);
 }
 
+function textFill(style: RichTextStyle, box: PaintBox): Paint {
+  const gradient = style.gradient
+    ? gradientPaint(style.gradient, box, style.color[3])
+    : null;
+  return gradient ?? solidFill(...style.color);
+}
+
 function overrideFor(
   style: RichTextStyle,
   base: RichTextStyle,
   family: string,
   baseFamily: string,
-  styleID: number
+  styleID: number,
+  box: PaintBox
 ): TextStyleOverride {
   const out: TextStyleOverride = { styleID };
   const fontStyle = figmaFontStyle(style);
@@ -804,9 +905,8 @@ function overrideFor(
   if (style.textCase !== base.textCase) {
     out.textCase = style.textCase;
   }
-  if (!sameColor(style, base)) {
-    const [r, g, b, a] = style.color;
-    out.fillPaints = [solidFill(r, g, b, a)];
+  if (!sameColor(style, base) || style.gradient !== base.gradient) {
+    out.fillPaints = [textFill(style, box)];
   }
   return out;
 }
@@ -857,7 +957,8 @@ export function emitRichText(
       base,
       families[index] ?? baseFamily,
       baseFamily,
-      overrides.length + 1
+      overrides.length + 1,
+      info
     );
     if (Object.keys(override).length === 1) {
       idFor.set(index, 0);
@@ -891,7 +992,9 @@ export function emitRichText(
       const style = info.styles[c.style];
       const x = c.left - info.x;
       if (!c.newline) {
-        logical.push(x);
+        for (let i = 0; i < c.char.length; i += 1) {
+          logical.push(x);
+        }
       }
       if (!style || c.newline) {
         return;
@@ -1010,6 +1113,14 @@ export function emitRichText(
     text,
     x: info.x - parentX,
     y: info.y - parentY,
+    transform: info.transform && {
+      ...info.transform,
+      m02: info.transform.m02 - parentX,
+      m12: info.transform.m12 - parentY,
+    },
+    opacity: info.opacity,
+    blendMode: info.blendMode,
+    stroke: info.stroke,
     width: info.width,
     height: info.height,
     fontFamily: baseFamily,
@@ -1018,10 +1129,11 @@ export function emitRichText(
     lineHeight: base.lineHeight,
     letterSpacing: base.letterSpacing,
     color: base.color,
+    fill: base.gradient ? textFill(base, info) : undefined,
     alignHorizontal: info.align,
     autoResize: info.autoResize,
     maxLines: info.truncation?.lines,
-    effects: parseBoxShadow(base.shadow),
+    effects: [...parseBoxShadow(base.shadow), ...(info.effects ?? [])],
     derivedTextData: derived,
     textCase: base.textCase === "ORIGINAL" ? undefined : base.textCase,
     textDecoration: base.decoration === "NONE" ? undefined : base.decoration,
